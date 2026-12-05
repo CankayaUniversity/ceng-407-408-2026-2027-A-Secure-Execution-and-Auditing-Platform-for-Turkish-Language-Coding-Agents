@@ -1,0 +1,23 @@
+# Python environments and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local configuration and OS metadata
+.env
+.DS_Store
+
+# Local audit database
+/data/
+
+# Local evaluation ledgers; publish JSON/Markdown evidence instead.
+/reports/**/ledgers/
+
+# Raw observations and compact proofs are published; expanded duplicates stay local.
+/reports/evaluation/evidence/benign-*/scenario_results.json
+/reports/evaluation/evidence/benign-*/audit_graph_validation.json
+/reports/evaluation/evidence/attack-*/scenario_results.json
+/reports/evaluation/evidence/attack-*/audit_graph_validation.json
