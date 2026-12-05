@@ -36,6 +36,9 @@ def gateway(tmp_path, permit_material):
     registry = TaskRegistry(workspace_ids=["demo"], scopes=[scope])
     policy = PolicyEngine(registry=registry, model_path=ROOT / "configs/casbin_model.conf",
                           policy_path=ROOT / "configs/casbin_policy.csv")
+    from secure_agent.security.permit_verifier import PermitVerifier
+    verifier = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db",
+                              policy_version=policy.policy_version)
     executor = PilotExecutor(registry=registry, workspace_roots={"demo": workspace},
                              permit_verifier=verifier)
     database = tmp_path / "audit.db"

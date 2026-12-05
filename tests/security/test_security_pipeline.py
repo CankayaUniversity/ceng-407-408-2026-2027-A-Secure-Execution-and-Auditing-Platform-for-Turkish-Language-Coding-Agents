@@ -100,6 +100,7 @@ class TestSecurityPipeline(unittest.TestCase):
         self.clock = Mock(return_value=self.now)
         self.issuer = PermitIssuer(
             private_key=self.key, decision_provider=self.provider, clock=self.clock,
+            policy_version="test-policy-v1",
         )
         self.execution = Mock()
         self.call = self.make_call("secure_edit_file", {

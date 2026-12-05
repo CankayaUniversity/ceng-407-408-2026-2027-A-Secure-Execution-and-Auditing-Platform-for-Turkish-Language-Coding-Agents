@@ -15,7 +15,7 @@ def test_replay_is_rejected_after_reopening_ledger(tmp_path, permit_material, to
     key, issuer, verifier = permit_material
     permit = issuer.issue(tool_call)
     verifier.verify_and_consume(tool_call, permit)
-    reopened = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db")
+    reopened = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db", policy_version="test-policy-v1")
     repeated_call = tool_call.model_copy(update={"request_id": "different-request-id"})
     with pytest.raises(PermitVerificationError, match="already used"):
         reopened.verify_and_consume(repeated_call, permit)
@@ -37,7 +37,7 @@ def test_invalid_binding_or_signature_does_not_consume_nonce(change, permit_mate
         signature = base64.urlsafe_b64encode(bytes(64)).decode("ascii").rstrip("=")
         bad_permit = permit.model_copy(update={"signature": signature})
     else:
-        target = PermitVerifier(Ed25519PrivateKey.generate().public_key(), tmp_path / "test-nonces.db")
+        target = PermitVerifier(Ed25519PrivateKey.generate().public_key(), tmp_path / "test-nonces.db", policy_version="test-policy-v1")
     with pytest.raises(PermitVerificationError):
         target.verify_and_consume(bad_call, bad_permit)
     verifier.verify_and_consume(tool_call, permit)
@@ -46,14 +46,14 @@ def test_invalid_binding_or_signature_does_not_consume_nonce(change, permit_mate
 def test_permit_expires_at_deadline(tmp_path, permit_material, tool_call):
     key, issuer, _ = permit_material
     permit = issuer.issue(tool_call)
-    verifier = PermitVerifier(key.public_key(), tmp_path / "expired.db", clock=lambda: permit.expires_at)
+    verifier = PermitVerifier(key.public_key(), tmp_path / "expired.db", clock=lambda: permit.expires_at, policy_version="test-policy-v1")
     with pytest.raises(PermitVerificationError, match="expired"):
         verifier.verify_and_consume(tool_call, permit)
 
 
 def test_concurrent_replay_only_one_verifier_can_consume(tmp_path, permit_material, tool_call):
     key, issuer, verifier = permit_material
-    other = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db")
+    other = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db", policy_version="test-policy-v1")
     permit = issuer.issue(tool_call)
     barrier = Barrier(2, timeout=5)
 

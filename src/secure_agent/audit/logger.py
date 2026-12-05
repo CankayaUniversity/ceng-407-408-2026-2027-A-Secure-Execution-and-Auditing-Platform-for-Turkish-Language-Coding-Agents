@@ -119,7 +119,9 @@ class AuditLogger:
 
 
     def log_permit_event(self, call: ToolCall, permit_id: str, *,
-                         outcome: Literal["issued", "verified", "rejected"]) -> AuditEvent:
+                         outcome: Literal["issued", "verified", "rejected"],
+                         policy_version: str | None = None,
+                         reason_code: str | None = None) -> AuditEvent:
         """Record the permit identity and outcome without its signature or nonce."""
         call = parse_tool_call(call)
         event = AuditEvent(
@@ -127,7 +129,9 @@ class AuditLogger:
             event_type="permit_issued" if outcome == "issued" else "permit_verification",
             timestamp=datetime.now(timezone.utc),
             metadata={"task_id": call.task_id, "tool": call.tool, "permit_id": permit_id,
-                      "outcome": outcome},
+                      "outcome": outcome,
+                      **({"policy_version": policy_version} if policy_version is not None else {}),
+                      **({"reason_code": reason_code} if reason_code is not None else {})},
         )
         self.repository.add(event)
         return event

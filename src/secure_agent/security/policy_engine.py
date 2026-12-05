@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import csv
 import logging
+from io import StringIO
 from pathlib import Path
 from threading import RLock
 from typing import get_args
 
 import casbin
+from casbin.persist.adapters import StringAdapter
 from pydantic import ValidationError
 
 from secure_agent.common.schemas import (
@@ -28,6 +30,9 @@ from secure_agent.common.schemas import (
     parse_tool_call,
 )
 from secure_agent.tasks.registry import TaskNotFoundError, TaskRegistry
+from secure_agent.security.policy_version import (
+    configuration_fingerprint, load_manifest, new_manifest,
+)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,10 +42,10 @@ class PolicyConfigurationError(RuntimeError):
     """Trusted startup configuration could not be loaded; do not serve tools."""
 
 
-def _validate_policy_rows(path: Path) -> None:
+def _validate_policy_rows(text: str) -> None:
     """Reject malformed records instead of silently losing intended rules."""
     known_tools = frozenset(get_args(ToolName))
-    with path.open(encoding="utf-8", newline="") as policy_file:
+    with StringIO(text, newline="") as policy_file:
         for line_number, row in enumerate(csv.reader(policy_file), start=1):
             fields = [field.strip() for field in row]
             if not fields or not any(fields) or fields[0].startswith("#"):
@@ -70,6 +75,7 @@ class PolicyEngine:
         registry: TaskRegistry,
         model_path: str | Path,
         policy_path: str | Path,
+        manifest_path: str | Path | None = None,
     ) -> None:
         self._registry = registry
         self._lock = RLock()
@@ -78,13 +84,29 @@ class PolicyEngine:
             policy_file = Path(policy_path).resolve(strict=True)
             if not model_file.is_file() or not policy_file.is_file():
                 raise ValueError("Model and policy paths must point to files.")
-            _validate_policy_rows(policy_file)
-            self._enforcer = casbin.Enforcer(str(model_file), str(policy_file))
+            # Hash exactly the immutable text used to build the Enforcer.
+            model_text = model_file.read_text(encoding="utf-8")
+            policy_text = policy_file.read_text(encoding="utf-8")
+            _validate_policy_rows(policy_text)
+            fingerprint = configuration_fingerprint(model_text, policy_text, registry)
+            self._manifest = (load_manifest(manifest_path, fingerprint)
+                              if manifest_path is not None else new_manifest(fingerprint))
+            self._authorization = registry.authorization_snapshot()
+            model = casbin.Model()
+            model.load_model_from_text(model_text)
+            self._enforcer = casbin.Enforcer(model, StringAdapter(policy_text or "\n"))
             self._enforcer.enable_auto_save(False)
         except Exception as error:
             raise PolicyConfigurationError(
                 "Cannot initialize the trusted authorization policy."
             ) from error
+
+    @property
+    def policy_version(self) -> str:
+        """Version of the loaded rules; never label changed grants as this version."""
+        if self._registry.authorization_snapshot() != self._authorization:
+            raise PolicyConfigurationError("Task grants changed; restart with a new policy activation.")
+        return self._manifest.policy_version
 
     def evaluate(self, call: ToolCall) -> SecurityDecision:
         """Return ALLOW or DENY with a stable reason code; never execute a tool.
@@ -99,6 +121,7 @@ class PolicyEngine:
             return SecurityDecision(decision="DENY", reason_code="INVALID_TOOL_CALL")
 
         try:
+            self.policy_version
             scope = self._registry.get_scope(validated_call.task_id)
         except TaskNotFoundError:
             return SecurityDecision(decision="DENY", reason_code="TASK_NOT_FOUND")

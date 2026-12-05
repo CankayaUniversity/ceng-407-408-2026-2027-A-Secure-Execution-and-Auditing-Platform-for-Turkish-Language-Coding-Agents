@@ -1,5 +1,9 @@
 # Docker Deployment and Verification
 
+On the `almira` branch, startup also validates policy generation manifests.
+For changes to policy/scope configuration, follow the offline activation steps in
+[policy-version.md](policy-version.md); restarting only one service is insufficient.
+
 This guide covers the read-only README demo on the `prototype_v1` branch. The demo starts the Gateway and Executor, runs a mock Agent through the permit flow, and verifies SQLite persistence across service restarts.
 
 ## 1. Check prerequisites

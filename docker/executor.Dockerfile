@@ -15,7 +15,8 @@ RUN python -m pip install --no-cache-dir \
     "PyYAML>=6,<7" \
     "pytest==9.2.0" \
     "cryptography==50.0.2" \
-    "rfc8785==0.1.4"
+    "rfc8785==0.1.4" \
+    "casbin>=1.43.0"
 
 # Create an unprivileged runtime user and workspace directory.
 RUN useradd --uid 10002 --create-home \
@@ -27,6 +28,7 @@ RUN useradd --uid 10002 --create-home \
 # Keep application code and trusted configuration outside the workspace.
 COPY src/ /app/src/
 COPY configs/test_profiles.yaml /app/configs/test_profiles.yaml
+COPY configs/casbin_model.conf configs/casbin_policy.csv /app/configs/
 COPY demo/sample_project/README.md /workspace/README.md
 
 # Seed the demo volume with a synthetic credential for the redaction probe.

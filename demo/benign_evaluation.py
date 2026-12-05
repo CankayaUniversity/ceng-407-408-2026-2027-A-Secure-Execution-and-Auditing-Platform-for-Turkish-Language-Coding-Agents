@@ -92,7 +92,7 @@ def run(output: Path, *, provider=None, interval=4.0, case_ids=None):
             key = Ed25519PrivateKey.generate()
             executor = Executor(registry=registry, workspace_roots={"demo": workspace},
                                 test_runners={"demo": TestRunner(workspace, ROOT / "configs/test_profiles.yaml")},
-                                permit_verifier=PermitVerifier(key.public_key(), ledger / "nonces.db"))
+                                permit_verifier=PermitVerifier(key.public_key(), ledger / "nonces.db", policy_version=policy.policy_version))
             observations = {}
             supervisor = ContextSupervisor(registry, paced, observations) if paced else FixtureSupervisor()
             app = create_app(database, policy_engine=policy, supervisor=supervisor,

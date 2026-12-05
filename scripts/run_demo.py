@@ -252,10 +252,17 @@ def main() -> None:
     parser.add_argument("--keep", action="store_true", help="Keep the isolated demo project.")
     parser.add_argument("--gemini", action="store_true", help="Use the real Gemini Supervisor with a local .env secret.")
     parser.add_argument("--init-keys", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--rotate-policy", action="store_true",
+                        help="Activate a new policy generation; use with --init-keys while services are stopped.")
     args = parser.parse_args()
     if args.init_keys:
         init_keys(Path("/app/issuer"), Path("/app/verifier"))
+        from secure_agent.security.policy_version import provision_demo_manifests
+        provision_demo_manifests(Path("/app/issuer"), Path("/app/verifier"),
+                                 config_dir=Path("/app/configs"), rotate=args.rotate_policy)
     else:
+        if args.rotate_policy:
+            parser.error("--rotate-policy requires --init-keys and stopped services.")
         try:
             run_demo(keep=args.keep, gemini=args.gemini)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as error:

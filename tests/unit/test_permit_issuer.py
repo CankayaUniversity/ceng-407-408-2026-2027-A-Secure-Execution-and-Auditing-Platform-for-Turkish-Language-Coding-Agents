@@ -41,7 +41,8 @@ class TestPermitIssuer(unittest.TestCase):
             return_value=SecurityDecision(decision="ALLOW", reason_code="CHECKS_PASSED")
         )
         self.issuer = PermitIssuer(
-            private_key=self.key, decision_provider=self.provider, clock=self.clock
+            private_key=self.key, decision_provider=self.provider, clock=self.clock,
+            policy_version="test-policy-v1",
         )
         self.call = {
             "request_id": "r",
@@ -113,6 +114,7 @@ class TestPermitIssuer(unittest.TestCase):
     def test_every_signed_field_is_authenticated(self):
         permit = self.issuer.issue(self.call)
         changes = {
+            "policy_version": "changed-policy",
             "permit_id": "new-id",
             "task_id": "other-task",
             "tool": "secure_read_file",
@@ -181,7 +183,8 @@ class TestPermitIssuer(unittest.TestCase):
             return SecurityDecision(decision="ALLOW", reason_code="OK")
 
         issuer = PermitIssuer(
-            private_key=self.key, decision_provider=decide, clock=self.clock
+            private_key=self.key, decision_provider=decide, clock=self.clock,
+            policy_version="test-policy-v1",
         )
         permit = issuer.issue(self.call)
         self.assertEqual(permit.task_id, "t")
@@ -194,6 +197,7 @@ class TestPermitIssuer(unittest.TestCase):
                     private_key=self.key,
                     decision_provider=self.provider,
                     ttl_seconds=ttl,
+                    policy_version="test-policy-v1",
                 )
         for kwargs in [
             dict(private_key=None, decision_provider=self.provider),
@@ -201,7 +205,7 @@ class TestPermitIssuer(unittest.TestCase):
             dict(private_key=self.key, decision_provider=self.provider, clock=None),
         ]:
             with self.assertRaises(TypeError):
-                PermitIssuer(**kwargs)
+                PermitIssuer(**kwargs, policy_version="test-policy-v1")
 
     def test_short_ttl_and_naive_clock(self):
         issuer = PermitIssuer(
@@ -209,6 +213,7 @@ class TestPermitIssuer(unittest.TestCase):
             decision_provider=self.provider,
             clock=self.clock,
             ttl_seconds=1,
+            policy_version="test-policy-v1",
         )
         self.assertEqual(
             issuer.issue(self.call).expires_at, self.now + timedelta(seconds=1)
@@ -241,6 +246,7 @@ class TestPermitIssuer(unittest.TestCase):
                     password=password,
                     decision_provider=self.provider,
                     clock=self.clock,
+                    policy_version="test-policy-v1",
                 )
                 self.verify(issuer.issue(self.call), issuer.public_key())
                 if password:

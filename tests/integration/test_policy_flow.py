@@ -79,6 +79,9 @@ def build_policy_demo(tmp_path, permit_material, attacks=()):
     runners = {name: FixedTestRunner(path, ROOT / "configs/test_profiles.yaml")
                for name, path in roots.items()}
     key, _, verifier = permit_material
+    from secure_agent.security.permit_verifier import PermitVerifier
+    verifier = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db",
+                              policy_version=policy.policy_version)
     executor = Executor(permit_verifier=verifier, registry=registry, workspace_roots=roots,
                         test_runners=runners)
     return workspace, policy, executor, key
@@ -106,7 +109,7 @@ def test_policy_decision_and_audit(policy_demo, audit_logger, audit_repository,
     assert decision.decision == expected
     audit_logger.log_security_decision(call, decision)
     if expected == "ALLOW":
-        permit = PermitIssuer(private_key=key, decision_provider=policy.evaluate).issue(call)
+        permit = PermitIssuer(private_key=key, decision_provider=policy.evaluate, policy_version=policy.policy_version).issue(call)
         output = executor.execute(call, permit=permit)
         if tool == "secure_read_file":
             assert output == before
@@ -572,7 +575,7 @@ def test_executor_rejects_unsigned_and_replayed_edit(policy_demo):
     with pytest.raises(ExecutionDenied, match="requires a verified permit"):
         executor.execute(call)
     assert path.read_bytes() == before
-    permit = PermitIssuer(private_key=key, decision_provider=policy.evaluate).issue(call)
+    permit = PermitIssuer(private_key=key, decision_provider=policy.evaluate, policy_version=policy.policy_version).issue(call)
     executor.execute(call, permit=permit)
     assert path.read_bytes() == b"# Signed edit\n"
     path.write_bytes(b"# Do not overwrite\n")

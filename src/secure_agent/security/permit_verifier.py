@@ -13,20 +13,29 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from secure_agent.common.canonical_json import tool_arguments_hash
 from secure_agent.common.schemas import Permit, ToolCall, parse_tool_call
 from secure_agent.security.permit_issuer import permit_signing_bytes
+from secure_agent.security.policy_version import validate_policy_version
 
 
 class PermitVerificationError(PermissionError):
     """A permit failed verification or could not be safely consumed."""
 
+    reason_code = "PERMIT_REJECTED"
+
+
+class PolicyVersionMismatch(PermitVerificationError):
+    reason_code = "POLICY_VERSION_MISMATCH"
+
 
 class PermitVerifier:
     def __init__(self, public_key: Ed25519PublicKey, nonce_database: str | Path, *,
+                 policy_version: str,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         if not isinstance(public_key, Ed25519PublicKey):
             raise TypeError("An Ed25519 public key is required.")
         if str(nonce_database) in {"", ":memory:"}:
             raise ValueError("A persistent nonce database path is required.")
         self._key = public_key
+        self._policy_version = validate_policy_version(policy_version)
         self._database = Path(nonce_database).resolve()
         self._clock = clock
         with closing(sqlite3.connect(self._database)) as connection, connection:
@@ -45,6 +54,10 @@ class PermitVerifier:
             raise PermitVerificationError("Permit signature or payload is invalid.") from error
         if not bound:
             raise PermitVerificationError("Permit does not match this operation.")
+
+        # Check only authenticated versions, before consuming a nonce or dispatch.
+        if permit.policy_version != self._policy_version:
+            raise PolicyVersionMismatch("Permit belongs to another policy activation.")
 
         try:
             # Open existing storage only. A missing ledger must not reset replay state.

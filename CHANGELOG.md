@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased - almira
+
+- Require signed permit policy versions; reject stale activations before nonce
+  consumption or execution. Legacy unversioned permits are not accepted.
+- Validate immutable policy/scope fingerprints against trusted generation
+  manifests at Compose startup; support explicit offline policy activation.
+- Preserve policy mismatch reason codes in remote verification audit records.
+- Keep hot reload, a central policy service and commit-time atomic authorization
+  outside this change. Update Issuer and Verifier together; see docs/policy-version.md.
+
 ## 0.1.0 — 2026-11-08 (local release preparation)
 
 ### Included

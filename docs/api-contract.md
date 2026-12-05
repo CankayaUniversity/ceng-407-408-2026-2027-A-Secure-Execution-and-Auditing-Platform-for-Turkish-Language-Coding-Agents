@@ -1,5 +1,11 @@
 # Shared API Contract
 
+**almira branch contract change:** `Permit.policy_version` is now required and
+included in Ed25519 signed bytes. Unversioned permits are invalid. Issuer and
+Verifier require an explicit trusted version at construction; Compose validates
+generation manifests at startup. See [policy-version.md](policy-version.md).
+The historical contract description below predates this signed-field change.
+
 **Contract version:** `0.1.0` (shared schema unchanged)  
 **Documentation revision:** `0.3.0` — Day 1–7 interfaces and evidence, updated 2026-11-06  
 **Target runtime:** Python 3.11+ and Pydantic v2  

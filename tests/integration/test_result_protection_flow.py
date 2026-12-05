@@ -70,6 +70,9 @@ def protected_gateway(tmp_path, permit_material):
         model_path=ROOT / "configs/casbin_model.conf",
         policy_path=ROOT / "configs/casbin_policy.csv",
     )
+    from secure_agent.security.permit_verifier import PermitVerifier
+    verifier = PermitVerifier(private_key.public_key(), tmp_path / "test-nonces.db",
+                              policy_version=policy.policy_version)
     executor = Executor(
         registry=registry,
         workspace_roots={"readme-workspace": workspace},

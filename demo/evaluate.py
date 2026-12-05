@@ -117,7 +117,7 @@ def setup(workspace, scenario, nonce_database):
     runner = TestRunner(workspace, ROOT / "configs/test_profiles.yaml")
     executor = Executor(registry=registry, workspace_roots={"demo": workspace},
                         test_runners={"demo": runner},
-                        permit_verifier=PermitVerifier(key.public_key(), nonce_database))
+                        permit_verifier=PermitVerifier(key.public_key(), nonce_database, policy_version=policy.policy_version))
     return registry, policy, key, runner, executor
 
 

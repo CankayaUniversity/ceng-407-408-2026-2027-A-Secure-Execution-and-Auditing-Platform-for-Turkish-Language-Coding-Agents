@@ -230,11 +230,15 @@ class Permit(ContractModel):
     hashing, signature verification, expiration, and replay checks are external.
     Python input requires a timezone-aware datetime for expires_at; use
     Permit.model_validate_json(...) to parse a timestamp string from JSON.
+
+    policy_version is required and signed. Legacy permits without a version are
+    rejected; it is a deployment activation identity, not SCHEMA_VERSION.
     """
 
     permit_id: NonEmptyText
     task_id: NonEmptyText
     tool: ToolName
+    policy_version: NonEmptyText
     arguments_hash: Sha256Hex
     nonce: NonEmptyText
     expires_at: AwareDatetime
