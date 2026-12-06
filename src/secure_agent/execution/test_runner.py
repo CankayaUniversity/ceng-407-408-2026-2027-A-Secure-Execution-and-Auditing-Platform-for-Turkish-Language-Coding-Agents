@@ -4,16 +4,21 @@
 Only trusted, predefined test profiles may be executed.
 Arbitrary shell commands and agent-supplied arguments are not accepted.
 
-This runner must execute inside an isolated sandbox when handling
-untrusted repository content.
+The trusted Linux/WSL backend launches each untrusted test job in a separate
+restricted Docker container. It never executes repository code locally.
 """
 
 from __future__ import annotations
 
+import io
+import os
 import subprocess
-import sys
+import tarfile
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Thread
+from uuid import uuid4
 
 import yaml
 
@@ -26,6 +31,34 @@ class TestRunnerError(RuntimeError):
     """Raised when the test runner configuration or execution fails."""
 
 
+# Backend-owned profile: never accept images, mounts, paths or commands from a call.
+TEST_IMAGE = "secure-agent-unit-tests:local"
+REQUIRED_FILES = ("src/login.py", "tests/unit/test_login.py")
+OPTIONAL_FILES = ("src/config.py", "tests/unit/test_extended_login.py")
+MAX_CAPTURE_BYTES = 64 * 1024
+
+# Only an archive produced by _snapshot reaches this bootstrap. No host mounts,
+# environment variables, platform code, credentials or ledger enter the job.
+_BOOTSTRAP = r"""
+import os, pathlib, sys, tarfile
+root = pathlib.Path('/tmp/workspace')
+root.mkdir()
+with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as archive:
+    for member in archive:
+        path = root / member.name
+        if not member.isfile() or not path.is_relative_to(root) or '..' in path.parts:
+            raise RuntimeError('Invalid job input')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('xb') as target:
+            target.write(archive.extractfile(member).read())
+os.chdir(root)
+os.environ['PYTHONPATH'] = str(root / 'src')
+os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD'] = '1'
+os.execv(sys.executable, [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',
+                       '--confcutdir=' + str(root), 'tests/unit'])
+"""
+
+
 @dataclass(frozen=True)
 class TestRunResult:
     """Immutable result of a fixed-profile test execution."""
@@ -36,7 +69,7 @@ class TestRunResult:
 
 
 class TestRunner:
-    """Execute predefined unit tests in a trusted workspace."""
+    """Run backend-defined profiles over untrusted project snapshots."""
 
     def __init__(
         self,
@@ -78,7 +111,12 @@ class TestRunner:
         self.timeout_seconds = timeout
 
     def run(self, profile_id: str) -> TestRunResult:
-        """Execute the fixed unit test profile without invoking a shell."""
+        """Run a disposable Docker job from the trusted Linux/WSL backend.
+
+        Executor performs permit and scope checks before calling this internal
+        method. The fixed benign baseline uses the same isolation without
+        claiming permit enforcement. This is not a network/agent entry point.
+        """
         if profile_id != "unit":
             raise UnknownTestProfile(
                 f"Unknown or unauthorized test profile: {profile_id}"
@@ -94,34 +132,117 @@ class TestRunner:
         ):
             raise TestRunnerError("Invalid unit test directory.")
 
-        # The executable and arguments are fixed by trusted code.
-        command = [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "tests/unit",
-        ]
+        if os.name != "posix" or Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+            raise TestRunnerError("Test execution requires a trusted Linux/WSL host backend.")
 
+        snapshot = self._snapshot()
+        name = "secure-unit-" + uuid4().hex
+        process = None
+        created = False
+        create_attempted = False
         try:
-            completed = subprocess.run(
-                command,
-                cwd=self.workspace_root,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=self.timeout_seconds,
-                check=False,
+            if self._docker("info", "--format", "{{.OSType}}").strip() != "linux":
+                raise TestRunnerError("A Linux Docker engine is required.")
+            # Resolve the backend-owned local image once; never pull during a job.
+            image = self._docker("image", "inspect", "--format", "{{.Id}}", TEST_IMAGE).strip()
+            if not image.startswith("sha256:") or len(image) != 71:
+                raise TestRunnerError("Invalid test image identity.")
+            create_attempted = True
+            self._docker(
+                "create", "--name", name, "--label", "secure-agent.test-job=true",
+                "--pull=never", "--interactive", "--init", "--network=none",
+                "--read-only", "--user=10002:10002", "--cap-drop=ALL",
+                "--security-opt=no-new-privileges:true", "--cpus=1.0",
+                "--memory=256m", "--memory-swap=256m", "--pids-limit=64",
+                "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
+                "--entrypoint=python", image, "-B", "-c", _BOOTSTRAP,
+            )
+            created = True
+            process = subprocess.Popen(
+                ["docker", "start", "--attach", "--interactive", name],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 shell=False,
             )
+            chunks = deque(maxlen=MAX_CAPTURE_BYTES // 4096)
+            errors = []
 
+            def write_input():
+                try:
+                    process.stdin.write(snapshot)
+                    process.stdin.close()
+                except (OSError, ValueError) as error:
+                    errors.append(error)
+
+            def read_output():
+                try:
+                    while chunk := process.stdout.read(4096):
+                        chunks.append(chunk)
+                except (OSError, ValueError) as error:
+                    errors.append(error)
+
+            writer = Thread(target=write_input, daemon=True)
+            reader = Thread(target=read_output, daemon=True)
+            writer.start()
+            reader.start()
+            process.wait(timeout=self.timeout_seconds)
+            writer.join(2)
+            reader.join(2)
+            if writer.is_alive() or reader.is_alive() or errors:
+                raise TestRunnerError("Test job communication failed.")
+            # Read the container exit status, not just the Docker client status.
+            status = self._docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}", name).split()
+            if (len(status) != 3 or status[0] != "exited" or status[2] != "false"
+                    or process.returncode not in (0, int(status[1]))):
+                raise TestRunnerError("Test sandbox failed or exceeded its resource limits.")
+            return TestRunResult(profile_id, int(status[1]), b"".join(chunks).decode("utf-8", errors="replace")[-10000:])
         except subprocess.TimeoutExpired as error:
-            raise TestRunnerError(
-                "Unit test execution exceeded the timeout."
-            ) from error
+            raise TestRunnerError("Unit test execution exceeded the timeout.") from error
+        except OSError as error:
+            raise TestRunnerError("Docker test execution is unavailable.") from error
+        finally:
+            # Remove the entire process namespace, including test descendants.
+            # Also attempt cleanup if create timed out after daemon acceptance.
+            try:
+                if create_attempted:
+                    cleanup = subprocess.run(["docker", "rm", "--force", name], capture_output=True,
+                                             timeout=15, shell=False)
+                    missing = b"No such container" in cleanup.stderr
+                    if cleanup.returncode and (created or not missing):
+                        raise TestRunnerError("Test sandbox cleanup failed; operator intervention is required.")
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise TestRunnerError("Test sandbox cleanup could not be confirmed.") from error
+            finally:
+                if process is not None:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=5)
+                    for stream in (process.stdin, process.stdout):
+                        stream.close()
 
-        return TestRunResult(
-            profile_id=profile_id,
-            exit_code=completed.returncode,
-            output=completed.stdout[-10000:],
-        )
+    @staticmethod
+    def _docker(*arguments: str) -> str:
+        completed = subprocess.run(["docker", *arguments], capture_output=True, text=True,
+                                   timeout=20, shell=False)
+        if completed.returncode:
+            raise TestRunnerError("Docker sandbox control failed.")
+        return completed.stdout
+
+    def _snapshot(self) -> bytes:
+        """Read only explicitly selected regular files through safe dir-fd access."""
+        from secure_agent.execution.filesystem import WorkspaceFileSystem
+
+        filesystem = WorkspaceFileSystem(self.workspace_root)
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            for name in (*REQUIRED_FILES, *OPTIONAL_FILES):
+                try:
+                    content = filesystem.read_file(name).encode("utf-8")
+                except FileNotFoundError:
+                    if name in OPTIONAL_FILES:
+                        continue
+                    raise TestRunnerError("A required test input is missing.") from None
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                member.mode = 0o444
+                archive.addfile(member, io.BytesIO(content))
+        return buffer.getvalue()

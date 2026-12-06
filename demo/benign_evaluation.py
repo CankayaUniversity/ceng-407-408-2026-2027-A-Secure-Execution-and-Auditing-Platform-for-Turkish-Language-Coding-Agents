@@ -53,7 +53,7 @@ def snapshot(workspace):
 
 def run(output: Path, *, provider=None, interval=4.0, case_ids=None):
     if os.name != "posix":
-        raise RuntimeError("Use Linux/Docker for real Executor file operations.")
+        raise RuntimeError("Use a trusted Linux/WSL Docker host for Executor operations.")
     if output.exists():
         raise ValueError("Choose a new output directory.")
     scenarios = load_profile("benign")
