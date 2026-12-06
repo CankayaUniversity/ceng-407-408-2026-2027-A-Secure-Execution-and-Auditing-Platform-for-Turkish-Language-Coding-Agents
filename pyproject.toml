@@ -32,3 +32,6 @@ where = ["src"]
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.setuptools.package-data]
+"secure_agent.audit" = ["static/*.html", "static/*.css", "static/*.js"]
