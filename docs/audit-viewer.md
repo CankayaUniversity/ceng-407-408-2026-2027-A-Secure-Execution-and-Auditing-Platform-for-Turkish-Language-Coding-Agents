@@ -1,13 +1,14 @@
-# Denetim ekranı
+# Audit Viewer
 
-Bu yerel uygulama mevcut audit ve provenance SQLite dosyalarını salt okunur açar.
-Görev ve istek seçimi, nihai karar/gerekçe, permit durumu, araç sonucu, olay akışı,
-isteğe ait kaynak ilişkileri ve JSON raporu içerir. Gateway ve yürütme akışı değişmez.
+This local application opens the existing audit and provenance SQLite files read-only.
+It offers task and request selection, the final decision and reason, permit status,
+tool result, event timeline, the source relations of the request and a JSON report.
+The Gateway and the execution flow are unchanged.
 
-## İlk çalıştırma — Mac / Linux
+## First run — Mac / Linux
 
-Python 3.11+ kullanın. Komutları depo kökünde çalıştırın.
-Bağımlılıklar zaten kuruluysa sanal ortam adımlarını atlayabilirsiniz.
+Use Python 3.11+. Run the commands from the repository root.
+If the dependencies are already installed, skip the virtual environment steps.
 
 ```bash
 python3.11 -m venv .venv
@@ -18,13 +19,16 @@ PYTHONPATH=src python -m demo.audit_viewer
 PYTHONPATH=src python -m secure_agent.audit.viewer --audit-db data/audit-viewer-demo/audit.db
 ```
 
-Tarayıcı: http://127.0.0.1:8765
+Browser: http://127.0.0.1:8765
 
-Demo, normal okuma, README sonrası korunan hedef reddi, okuma hatası ve teslim
-bildirimi eksik okuma ve bunu izleyen REVIEW kararı için altı örnek istek üretir. Hiçbir araç veya model çalışmaz;
-permit ve karar olayları sentetik örneklerdir. Gerçek test sonucu olarak sunulmaz.
-Hedef dizin varsa üzerine yazılmaz. Yeni örnek için
-`--directory data/baska-ornek` kullanın.
+The demo creates six example requests: a normal read, denial of a protected target
+after a README read, a read error, a read with a missing delivery notice and the
+REVIEW decision that follows it. No tool or model runs; permit and decision events are
+synthetic examples. They are not presented as real test results.
+An existing target directory is never overwritten. Use
+`--directory data/another-example` for a new example.
+The demo also writes `anchor.json` and a `<directory>-tampered` copy with one altered
+record, so the integrity warning can be seen.
 
 Windows PowerShell:
 
@@ -34,68 +38,90 @@ python -m demo.audit_viewer
 python -m secure_agent.audit.viewer --audit-db data/audit-viewer-demo/audit.db
 ```
 
-## Gerçek kayıtlar
+## Real records
 
 ```bash
 PYTHONPATH=src python -m secure_agent.audit.viewer \
   --audit-db data/audit.db \
-  --graph-db data/audit-provenance.db
+  --graph-db data/audit-provenance.db \
+  --anchor path/to/anchor.json   # optional
 ```
 
-Graph yolu verilmezse audit dosyasının yanındaki `<ad>-provenance.db` kullanılır.
-Ekran eksik veritabanı oluşturmaz. Dosya yanlışsa kayıt hatası gösterir.
-Başka port için `--port 8766` kullanın.
+If no graph path is given, `<name>-provenance.db` next to the audit file is used.
+The viewer never creates a missing database. A wrong file shows a record error.
+Use `--port 8766` for another port.
 
-Uygulama ayrı bir servis olarak yalnızca `127.0.0.1` adresinde dinler.
-Çok kullanıcılı kimlik doğrulama/yetkilendirme bu sürümün kapsamı dışındadır;
-bu görüntüleyiciyi dış ağa veya ortak bir reverse proxy arkasına açmayın.
-Host başlıkları yerel isimlerle sınırlıdır. Harici CDN veya JavaScript paketi yoktur.
+The application runs as a separate service and listens only on `127.0.0.1`.
+Multi-user authentication/authorization is out of scope for this version;
+do not expose this viewer to an external network or behind a shared reverse proxy.
+Host headers are limited to local names. There is no external CDN or JavaScript bundle.
 
-## Dosyalar
+## Files
 
-| Dosya | Sorumluluk |
+| File | Responsibility |
 | --- | --- |
-| `src/secure_agent/audit/reader.py` | Salt okunur sorgular, görev/istek özetleri, kayıt ve graph kapsam kontrolü |
-| `src/secure_agent/audit/viewer.py` | Ayrı FastAPI uygulaması, GET API'leri ve yerel başlatıcı |
-| `src/secure_agent/audit/static/index.html` | Türkçe ekranın yapısı |
-| `src/secure_agent/audit/static/style.css` | Masaüstü ve mobil görünüm |
-| `src/secure_agent/audit/static/app.js` | API bağlantısı, zaman akışı, SVG graph ve JSON indirme |
-| `demo/audit_viewer.py` | Yeni klasörde açıkça örnek olarak adlandırılmış veri üretimi |
-| `tests/integration/test_audit_viewer.py` | Salt okunurluk, kapsam ayrımı, hata ve eksik veri senaryoları |
+| `src/secure_agent/audit/integrity.py` | Hash-chain verification, anchor creation/reading, integrity CLI |
+| `src/secure_agent/audit/reader.py` | Read-only queries, task/request summaries, record and graph scope checks |
+| `src/secure_agent/audit/viewer.py` | Separate FastAPI app, GET APIs and local launcher |
+| `src/secure_agent/audit/static/index.html` | Structure of the screen |
+| `src/secure_agent/audit/static/style.css` | Desktop and mobile layout |
+| `src/secure_agent/audit/static/app.js` | API calls, timeline, SVG graph and JSON download |
+| `demo/audit_viewer.py` | Creates clearly labelled example data in a new directory |
+| `tests/unit/test_audit_integrity.py` | Hash-chain, tampering, anchor and legacy-database tests |
+| `tests/integration/test_audit_viewer.py` | Read-only behaviour, scope separation, error and missing-data scenarios |
 
 ## API
 
-- `GET /api/audit/tasks`: Audit kayıtlarından çıkarılan görev kimlikleri; Task Registry değildir.
-- `GET /api/audit/requests?task_id=...&limit=50&offset=0`: Sayfalı istek özetleri.
-- `GET /api/audit/request?request_id=...`: Olaylar, gözlenen riskler, ilişkiler ve bütünlük durumu.
+- `GET /api/audit/tasks`: Task IDs derived from audit records; this is not the Task Registry.
+- `GET /api/audit/requests?task_id=...&limit=50&offset=0`: Paged request summaries.
+- `GET /api/audit/request?request_id=...`: Events, observed risks, relations and integrity status.
 
-Görev kimliği çelişen istekler tüm istekler görünümünde uyarıyla gösterilir;
-bir görevin listesine atanmaz. Metin araması yalnızca yüklenen sayfada çalışır.
-İstek sayfası en fazla 100, tek isteğin ayrıntısı en fazla 1000 olay döndürür.
-Büyük olay kümesi otomatik kesilmez; okuma hatası olarak bildirilir.
+Requests with conflicting task IDs are shown with a warning in the all-requests view;
+they are not assigned to any task list. Text search works only on the loaded page.
+A request page returns at most 100 items and one request's detail at most 1000 events.
+A larger event set is not truncated silently; it is reported as a read error.
 
-Kaynak içerikleri, düzenleme içerikleri, imza, nonce ve keyfi metadata API'ye
-aktarılmaz. Metadata bilinen alanlarla sınırlandırılır. Tarayıcı metinleri
-`textContent` ile oluşturur; audit metni HTML olarak çalıştırılmaz.
-JSON raporu ekranda gösterilen aynı filtrelenmiş kanıtları içerir.
+Source contents, edit contents, signatures, nonces and arbitrary metadata are not
+passed to the API. Metadata is limited to known fields. The browser builds texts with
+`textContent`; audit text is never executed as HTML.
+The JSON report contains the same filtered evidence that is shown on screen.
 
-## Kanıtın sınırları
+## Limits of the evidence
 
-- ALLOW, aracın başarılı çalıştığı anlamına gelmez; araç sonucu ayrı gösterilir.
-- Karar anındaki risk işaretleri kayıtlı `graph_assessment` olaylarından gelir.
-  Kaynak ilişkileri ise seçilen graph veritabanının mevcut görünümüdür.
-- Başarılı okumada kaynak/teslim ilişkisi eksikse `incomplete`;
-  veritabanı bulunamıyor/bozuksa `unavailable` gösterilir. İkisi temiz sonuç sayılmaz.
-- Graph verisi istek ve görev kimliğiyle sınırlandırılır. Kaynak kimliği audit sonucu
-  ile eşleşmelidir. Dosyalar bağımsız anlık görüntülerdir; eşzamanlı yazımlarda yenileme gerekebilir.
-- Teslim bildirimi, modelin içeriği kullandığını veya sonraki isteğin ondan kaynaklandığını kanıtlamaz.
-- Log bütünlüğü mekanizması henüz uygulanmadı. `integrity.status = not_implemented`
-  açıkça gösterilir. Tutarlı kayıtlar, değiştirilemez kayıtlar anlamına gelmez.
-- Mevcut salt okunur sorgular prototip içindir; çok büyük veri kümelerinde
-  görev indeksleri ve artımlı sorgular ayrıca değerlendirilmelidir.
+- ALLOW does not mean the tool ran successfully; the tool result is shown separately.
+- Risk flags at decision time come from the recorded `graph_assessment` events.
+  Source relations are the current view of the selected graph database.
+- If a successful read has no source/delivery relation, the graph status is `incomplete`;
+  if the database is missing or corrupt, it is `unavailable`. Neither counts as a clean result.
+- Graph data is limited by request and task ID. The source ID must match the audit result.
+  The files are independent snapshots; a refresh may be needed during concurrent writes.
+- A delivery notice does not prove that the model used the content or that a later request came from it.
+- Log integrity: every audit row is chained with `prev_hash`/`entry_hash`
+  (`audit/integrity.py`, canonical JSON + SHA-256). The screen verifies the whole chain
+  read-only. Statuses: `verified`, `empty`, `unchained` (legacy rows without hashes),
+  `broken`, `error` (could not be verified; never treated as clean).
+  CLI: `python -m secure_agent.audit.integrity --audit-db X [--anchor A | --write-anchor A]`.
+- **Detects:** modification, deletion, insertion or reordering of rows in the middle of
+  the chain by someone who edits the SQLite file without recomputing the following hashes.
+- **Does not detect (without an external anchor):** an attacker with database write access
+  who recomputes the hashes from the edited row on (or rewrites the whole chain);
+  deletion of the newest records. The hashes are unkeyed and unsigned.
+- **Anchor:** the file written by `--write-anchor` (record count + chain head hash) must be
+  stored **separately from the database and protected**. When given with `--anchor`,
+  tail deletion (`truncated`) and rewrites (`mismatch`) are detected. If the anchor sits
+  next to the database, an attacker can change it too; securing the anchor is outside this
+  project's scope (a signed checkpoint or a separate write-restricted store is needed).
+  Records appended after the anchor was made do not break it; an existing anchor file is never overwritten.
+- The chain does not prove that the producing layer is truthful, nor that events were
+  never sent. `verified` only means "the file's internal consistency was not broken
+  after it was written".
+- Legacy databases without a chain are not modified in place; new rows join the chain
+  but the old rows stay `unchained`.
+- The current read-only queries are meant for a prototype; for very large datasets,
+  task indexes and incremental queries need separate evaluation.
 
-## Kontrol
+## Check
 
 ```bash
-PYTHONPATH=src python -m pytest tests/integration/test_audit_viewer.py -q
+PYTHONPATH=src python -m pytest tests/unit/test_audit_integrity.py tests/integration/test_audit_viewer.py -q
 ```

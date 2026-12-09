@@ -11,6 +11,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from secure_agent.audit.integrity import read_anchor, verify_chain
 from secure_agent.common.schemas import AuditEvent
 from secure_agent.provenance.repository import ProvenanceRepository
 
@@ -100,10 +101,33 @@ def _metadata(metadata):
 
 
 class AuditReader:
-    def __init__(self, audit_path: str | Path, graph_path: str | Path | None = None):
+    def __init__(self, audit_path: str | Path, graph_path: str | Path | None = None,
+                 anchor_path: str | Path | None = None):
         self.audit_path = Path(audit_path)
+        self.anchor_path = Path(anchor_path) if anchor_path else None
+        self._integrity_cache: tuple | None = None
         self.graph_path = Path(graph_path) if graph_path else self.audit_path.with_name(
             self.audit_path.stem + "-provenance.db")
+
+    def integrity(self) -> dict:
+        """Verify the whole chain; recomputed only when the files change.
+
+        Any failure to verify is reported as status "error", never as clean.
+        """
+        paths = [self.audit_path] + ([self.anchor_path] if self.anchor_path else [])
+        try:
+            stamp = tuple((p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
+        except OSError:
+            return {"status": "error"}
+        if self._integrity_cache and self._integrity_cache[0] == stamp:
+            return self._integrity_cache[1]
+        try:
+            anchor = read_anchor(self.anchor_path) if self.anchor_path else None
+            report = verify_chain(self.audit_path, anchor=anchor).to_dict()
+        except (sqlite3.Error, ValueError, OSError):
+            report = {"status": "error"}
+        self._integrity_cache = (stamp, report)
+        return report
 
     def tasks(self):
         with read_connection(self.audit_path) as connection:
@@ -136,6 +160,8 @@ class AuditReader:
                 "SELECT event_id, request_id, event_type, timestamp, metadata "
                 "FROM audit_events WHERE request_id = ? ORDER BY rowid LIMIT 1001",
                 (request_id,)).fetchall()
+            request_rowids = {r[0] for r in connection.execute(
+                "SELECT rowid FROM audit_events WHERE request_id = ? LIMIT 1001", (request_id,))}
         if len(rows) > 1000:
             raise ValueError("Request event limit exceeded.")
         events = []
@@ -162,7 +188,13 @@ class AuditReader:
                         for flag in event["metadata"].get("risk_flags", [])})
         return {"summary": summary, "events": events, "graph": graph,
                 "recorded_risk_flags": flags, "issues": issues,
-                "integrity": {"status": "not_implemented"}}
+                "integrity": self._request_integrity(request_rowids)}
+
+    def _request_integrity(self, request_rowids):
+        report = dict(self.integrity())
+        report["request_affected"] = any(
+            issue["rowid"] in request_rowids for issue in report.get("issues", []))
+        return report
 
     def _graph(self, summary, events):
         empty = {"nodes": [], "edges": []}

@@ -14,9 +14,9 @@ from secure_agent.audit.reader import AuditReader
 ASSETS = Path(__file__).with_name("static")
 
 
-def create_viewer(audit_path="data/audit.db", graph_path=None):
+def create_viewer(audit_path="data/audit.db", graph_path=None, anchor_path=None):
     app = FastAPI(title="Audit Inspector", docs_url=None, redoc_url=None, openapi_url=None)
-    reader = AuditReader(audit_path, graph_path)
+    reader = AuditReader(audit_path, graph_path, anchor_path)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
     @app.middleware("http")
@@ -36,7 +36,7 @@ def create_viewer(audit_path="data/audit.db", graph_path=None):
         try:
             return operation()
         except (sqlite3.Error, ValueError, TypeError, KeyError, OSError) as error:
-            raise HTTPException(503, "Denetim kayitlari okunamadi. Veritabani yolunu ve kayitlari kontrol edin.") from error
+            raise HTTPException(503, "Audit records could not be read. Check the database path and the records.") from error
 
     @app.get("/")
     def index():
@@ -55,7 +55,7 @@ def create_viewer(audit_path="data/audit.db", graph_path=None):
     def request_detail(request_id: str = Query(min_length=1, max_length=512)):
         result = read(lambda: reader.request(request_id))
         if result is None:
-            raise HTTPException(404, "Istek bulunamadi.")
+            raise HTTPException(404, "Request not found.")
         return result
 
     app.mount("/static", StaticFiles(directory=ASSETS), name="audit-static")
@@ -66,14 +66,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audit-db", type=Path, default=Path("data/audit.db"))
     parser.add_argument("--graph-db", type=Path)
+    parser.add_argument("--anchor", type=Path, help="External anchor file (to detect deletion of the newest records).")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     if not args.audit_db.is_file():
-        parser.error("Audit veritabani bulunamadi. Var olan bir dosya secin veya once demo verisini olusturun.")
+        parser.error("Audit database not found. Choose an existing file or create the demo data first.")
     if not 1 <= args.port <= 65535:
-        parser.error("Port 1-65535 arasinda olmali.")
+        parser.error("Port must be between 1 and 65535.")
     import uvicorn
-    uvicorn.run(create_viewer(args.audit_db, args.graph_db), host="127.0.0.1", port=args.port)
+    uvicorn.run(create_viewer(args.audit_db, args.graph_db, args.anchor), host="127.0.0.1", port=args.port)
 
 
 if __name__ == "__main__":

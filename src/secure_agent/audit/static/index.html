@@ -1,33 +1,33 @@
 <!doctype html>
-<html lang="tr">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Denetim Ekranı · Secure Agent</title>
+  <title>Audit Viewer · Secure Agent</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/app.js" defer></script>
 </head>
 <body>
   <header class="masthead">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span><span>SECURE AGENT <small>DENETİM PLATFORMU</small></span></a>
-    <span class="local"><span aria-hidden="true">●</span> Yerel görünüm · Salt okunur</span>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span><span>SECURE AGENT <small>AUDIT PLATFORM</small></span></a>
+    <span class="local"><span aria-hidden="true">●</span> Local view · Read-only</span>
   </header>
   <main>
-    <div class="page-heading"><div><p class="eyebrow">AUDIT &amp; PROVENANCE</p><h1>İşlemin izini sür.</h1><p class="lede">Ne oldu, neden oldu, hangi kaynaktan etkilendi?</p></div><button id="refresh" class="secondary">Kayıtları yenile <span aria-hidden="true">↻</span></button></div>
+    <div class="page-heading"><div><p class="eyebrow">AUDIT &amp; PROVENANCE</p><h1>Trace the operation.</h1><p class="lede">What happened, why did it happen, which source influenced it?</p></div><button id="refresh" class="secondary">Refresh records <span aria-hidden="true">↻</span></button></div>
     <div id="notice" class="notice" role="status" hidden></div>
-    <section class="workspace" aria-label="Denetim çalışma alanı">
+    <section class="workspace" aria-label="Audit workspace">
       <aside class="request-panel">
-        <div class="panel-heading"><h2>İşlem geçmişi</h2><span id="request-count" class="count">—</span></div>
-        <label for="task">Görev</label><select id="task"><option value="">Tüm görevler</option></select>
-        <label for="filter">Bu sayfada ara</label><input id="filter" type="search" placeholder="İstek, hedef veya araç…">
-        <div id="requests" class="requests" aria-label="İstekler"><p class="muted">Kayıtlar yükleniyor…</p></div>
-        <div class="pagination"><button id="previous" class="secondary" disabled>← Önceki</button><span id="page-number"></span><button id="next" class="secondary" disabled>Sonraki →</button></div>
+        <div class="panel-heading"><h2>Operation history</h2><span id="request-count" class="count">—</span></div>
+        <label for="task">Task</label><select id="task"><option value="">All tasks</option></select>
+        <label for="filter">Search this page</label><input id="filter" type="search" placeholder="Request, target or tool…">
+        <div id="requests" class="requests" aria-label="Requests"><p class="muted">Loading records…</p></div>
+        <div class="pagination"><button id="previous" class="secondary" disabled>← Previous</button><span id="page-number"></span><button id="next" class="secondary" disabled>Next →</button></div>
       </aside>
       <section id="detail" class="detail" aria-live="polite">
-        <div class="empty-state"><span class="empty-icon" aria-hidden="true">⌕</span><h2>Bir işlem seç</h2><p>Kararları, olay akışını ve kaynak ilişkilerini birlikte incele.</p></div>
+        <div class="empty-state"><span class="empty-icon" aria-hidden="true">⌕</span><h2>Select an operation</h2><p>Review decisions, the event timeline and source relations together.</p></div>
       </section>
     </section>
-    <footer><span>Kaydedilen kanıtlar gösterilir. Kaynak ilişkisi, tek başına nedensellik kanıtı değildir.</span><span>SECURE EXECUTION / 01</span></footer>
+    <footer><span>Recorded evidence is shown. A source relation alone is not proof of causation.</span><span>SECURE EXECUTION / 01</span></footer>
   </main>
 </body>
 </html>

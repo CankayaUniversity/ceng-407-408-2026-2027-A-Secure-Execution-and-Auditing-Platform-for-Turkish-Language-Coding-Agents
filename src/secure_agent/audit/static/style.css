@@ -562,6 +562,13 @@ h2 {
   margin-top:25px;
 }
 
+.integrity strong { color:var(--ink); }
+.integrity p { margin:6px 0 0; }
+.integrity-verified strong { color:var(--green); }
+.integrity-broken,.integrity-error { border-top-color:var(--red); }
+.integrity-broken strong,.integrity-error strong { color:var(--red); }
+.integrity-unchained strong { color:var(--amber); }
+
 footer {
   display:flex;
   justify-content:space-between;
