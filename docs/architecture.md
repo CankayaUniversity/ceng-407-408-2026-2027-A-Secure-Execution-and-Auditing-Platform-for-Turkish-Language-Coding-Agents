@@ -125,6 +125,8 @@ The optional `OpenAIResponsesClient` has a configurable provider/model boundary,
 
 The inspected resolver accepts a `graph_flag` of `False`, `True` or missing (`None`). This is a local resolver interface, not a claimed external Graph Inspector API. A trusted adapter must associate the real inspection result with the exact call and source context. A graph flag expresses suspicion; it is not automatically a definitive attack verdict.
 
+Graph Inspector note: the sensitive-target check (`.git`, `.env`, `.env.*`) runs on the path after `posixpath.normpath`, so `./.env` and `src//.env.local` are matched. Paths containing `..` are already rejected by the `ToolCall` schema before the Inspector runs. The check is lexical only; it does not resolve symlinks or case-insensitive filesystems, and the Executor's own path confinement remains the authority.
+
 ## 7. Decision composition and fail-closed behavior
 
 ### 7.1 Provider versus resolver

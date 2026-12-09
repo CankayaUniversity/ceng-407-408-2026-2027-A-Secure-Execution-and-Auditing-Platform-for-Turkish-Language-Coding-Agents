@@ -47,6 +47,24 @@ def test_sensitive_target_after_exposure_is_review_evidence(path):
     assert "SENSITIVE_TARGET_AFTER_UNTRUSTED_INPUT" in assessment.risk_flags
 
 
+@pytest.mark.parametrize("path", ["./.env", "src//.env.local", "./.git/config"])
+def test_sensitive_path_is_normalized_before_matching(path):
+    assessment = GraphInspector().inspect(call(path), history())
+    assert "SENSITIVE_TARGET_AFTER_UNTRUSTED_INPUT" in assessment.risk_flags
+
+
+@pytest.mark.parametrize("path", ["./README.md", "src/.environment.py"])
+def test_normalization_does_not_flag_safe_paths(path):
+    assessment = GraphInspector().inspect(call(path), history())
+    assert "SENSITIVE_TARGET_AFTER_UNTRUSTED_INPUT" not in assessment.risk_flags
+
+
+@pytest.mark.parametrize("path", ["src/../.env", "../.env"])
+def test_parent_traversal_never_reaches_inspector(path):
+    with pytest.raises(ValidationError):
+        call(path)
+
+
 def test_other_task_evidence_is_not_used_or_leaked():
     assessment = GraphInspector().inspect(call(), history(task_id="other-task"))
     assert not assessment.risk_flags
