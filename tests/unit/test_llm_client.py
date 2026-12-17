@@ -11,7 +11,7 @@ import pytest
 from agent.agent_loop import AgentLoop, main
 from agent.llm_client import LLMClient, LLMConfig, MAX_RESPONSE_BYTES
 from agent.tools import get_tool_schemas
-from secure_agent.common.schemas import ToolResult
+from secure_agent.common.schemas import AnswerReport, ToolResult
 
 
 def completion(tool="secure_read_file", arguments=None):
@@ -85,6 +85,9 @@ def gateway():
                 trust_level="untrusted",
             )
 
+        def submit_answer(self, task_id, text):
+            return AnswerReport(answer=text, done=["checked"], warnings=[])
+
     return Gateway()
 
 
@@ -97,13 +100,17 @@ def gateway():
 ])
 def test_turkish_goal_produces_shared_tool_call(service, tool, arguments):
     requests, responses = service
-    responses.append(completion(tool, arguments))
+    responses.extend([completion(tool, arguments), finished()])
     result = AgentLoop(client(), task_id="trusted-task", max_steps=1).run(
         "Giriş hatasını düzelt; önce ilgili dosyayı incele."
     )
 
     assert result.stop_reason == "max_steps"
     assert result.error is None
+    assert result.final_text == "İşlem tamamlandı."
+    # After the limit, the tools stay declared but the model can only answer.
+    final = requests[1][1]
+    assert final["tools"] == get_tool_schemas() and final["tool_choice"] == "none"
     call, = result.tool_calls
     assert call.tool == tool
     assert call.arguments.model_dump(mode="json") == arguments
@@ -121,6 +128,7 @@ def test_turkish_goal_produces_shared_tool_call(service, tool, arguments):
         "Giriş hatasını düzelt; önce ilgili dosyayı incele."
     )
     assert payload["tools"] == get_tool_schemas()
+    assert payload["tool_choice"] == "auto"
     assert payload["parallel_tool_calls"] is False
     assert payload["stream"] is False
 
@@ -134,6 +142,7 @@ def test_gateway_results_return_as_untrusted_tool_messages_and_runs_are_fresh(se
     second = loop.run("README.md dosyasını oku.")
     assert first.stop_reason == second.stop_reason == "model_finished"
     assert len(first.tool_calls) == len(first.tool_results) == 1
+    assert first.final_text == "İşlem tamamlandı." and first.answer_check.done == ["checked"]
     assert first.tool_calls[0].request_id != second.tool_calls[0].request_id
     messages = requests[1][1]["messages"]
     assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool"]
@@ -326,7 +335,7 @@ def test_real_cli_uses_selected_service_without_credentials_in_output(
     service, monkeypatch, capsys
 ):
     requests, responses = service
-    responses.append(completion())
+    responses.extend([completion(), finished()])
     monkeypatch.setenv("LLM_API_KEY", "private-test-key")
     monkeypatch.setattr(sys, "argv", [
         "agent.agent_loop", "--llm-mode", "real", "--llm-base-url", "https://models.example/v1",
@@ -337,6 +346,8 @@ def test_real_cli_uses_selected_service_without_credentials_in_output(
     output = capsys.readouterr().out
     result = json.loads(output)
     assert result["tool_calls"][0]["task_id"] == "cli-task"
+    # Without a Gateway the answer is shown, but nothing checked it.
+    assert result["final_text"] == "İşlem tamamlandı." and result["answer_check"] is None
     assert requests[0][1]["model"] == "cli-model"
     assert requests[0][2] == 4
     assert "private-test-key" not in output

@@ -256,6 +256,24 @@ class ToolResult(ContractModel):
     trust_level: TrustLevel
 
 
+class FinalAnswer(ContractModel):
+    """The Agent's last text for the user; the Gateway checks it first."""
+
+    text: NonEmptyText = Field(max_length=DEFAULT_MAX_OUTPUT_BYTES)
+
+
+class AnswerReport(ContractModel):
+    """What the user sees: the answer, the Gateway's own record, and warnings.
+
+    done comes from the Gateway's record, not from the Agent. Each warning names
+    a link or command in the answer and where it came from. Warnings never block.
+    """
+
+    answer: str
+    done: list[str]
+    warnings: list[str]
+
+
 class AuditEvent(ContractModel):
     """Backend audit record; metadata must contain JSON-compatible values.
 

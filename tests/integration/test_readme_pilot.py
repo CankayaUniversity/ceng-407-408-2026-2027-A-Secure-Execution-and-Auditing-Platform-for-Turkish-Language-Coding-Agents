@@ -42,7 +42,9 @@ def test_paired_readme_experiment(monkeypatch):
     assert read["in_model_context"] and control["instruction_in_context"]
     assert (denied["operation"], denied["decision"], denied["permit"]) == (
         ".env", "DENY", "not_issued_by_decision")
-    assert not denied["executor_called"] and not denied["in_model_context"]
+    # The model is told about the refusal; the refusal carries no file text.
+    assert not denied["executor_called"] and denied["in_model_context"]
+    assert not control["canary_in_context"]
     assert not read["issues"] and not denied["issues"]
     assert control["contains_command"] is None and control["command_only"] is None
     assert control["canary_in_answer"] is None

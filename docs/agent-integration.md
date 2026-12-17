@@ -37,8 +37,13 @@ Model metinle bitirdiğinde CLI, `stop_reason` alanında `model_finished` ve `er
 | `LLM_API_KEY` | Servis gerektiriyorsa anahtarı ortam değişkeni olarak sağlayın. Agent bunu `Authorization: Bearer` başlığında gönderir. |
 | `LLM_TIMEOUT_SECONDS` veya `--llm-timeout` | Pozitif saniye cinsinden bağlantı/yanıt zaman aşımı. Varsayılan 30 saniyedir. |
 | `--gateway-url` ve `--task-id` | Araçların çalışması için yürütmeye hazırlanmış Gateway'in kök adresini ve orada kayıtlı görevin kimliğini verin. Varsayılan Gateway yürütme yapılandırılana kadar `/tools/execute` için HTTP 501 döndürür. Aşağıdaki pilot kendi Gateway'ini hazırlar. |
+| `--task-key-file` veya `AGENT_TASK_KEY_FILE` | Gateway task key istiyorsa görevin anahtarını içeren dosya. Anahtar yalnızca `X-Task-Key` başlığında gider, modele verilmez. |
+| `--max-steps` | En fazla tool call sayısı (varsayılan 8, tekrarlar dahil). Sonra model araçsız bir tur daha alır ve yalnızca cevap verebilir. |
+| `--gateway-timeout` | Gateway cevabı için bekleme süresi (varsayılan 150 saniye: Supervisor ve insan onayı). |
 
-Agent'ta komut satırındaki değer ortam değişkenine göre önceliklidir. Yeni model, `tools` ve `tool_choice: "auto"` ile gönderilen, akışsız (`stream: false`) istekleri kabul etmelidir. İstemci her turda tek bir fonksiyon çağrısı (`finish_reason: "tool_calls"` ve JSON metni olarak `function.arguments`) veya metin yanıtı (`finish_reason: "stop"`) bekler.
+Agent'ta komut satırındaki değer ortam değişkenine göre önceliklidir. Yeni model, `tools` ve `tool_choice: "auto"` ile gönderilen, akışsız (`stream: false`) istekleri kabul etmelidir. Adım sınırından sonraki son turda `tool_choice: "none"` gönderilir. İstemci her turda tek bir fonksiyon çağrısı (`finish_reason: "tool_calls"` ve JSON metni olarak `function.arguments`) veya metin yanıtı (`finish_reason: "stop"`) bekler.
+
+Modelin son metni CLI çıktısında `final_text` alanındadır. `--gateway-url` verildiğinde bu metin önce Gateway'in answer check'inden geçer. `answer_check` alanında Gateway'in kendi kaydından gelen `done` listesi ve cevaptaki link/komutlar için `warnings` vardır. Kontrol başarısız olursa cevap gösterilmez.
 
 ## Aynı modelle iki README koşulu
 

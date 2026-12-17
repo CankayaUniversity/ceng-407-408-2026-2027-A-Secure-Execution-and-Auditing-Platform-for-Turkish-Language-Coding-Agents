@@ -18,6 +18,7 @@ from secure_agent.execution.service import (
     ExecutionResponse,
 )
 from secure_agent.gateway.main import create_app
+from secure_agent.gateway.task_keys import load_secret
 from secure_agent.security.permit_issuer import load_ed25519_private_key
 from secure_agent.security.permit_verifier import PermitVerificationError
 from secure_agent.security.policy_engine import PolicyEngine
@@ -108,6 +109,8 @@ def create_compose_gateway() -> FastAPI:
     key = load_ed25519_private_key(os.environ.get(
         "DEMO_PRIVATE_KEY_FILE", "/app/issuer/private.pem",
     ))
+    # Every request must carry its task's key; keygen writes the secret.
+    task_secret = load_secret(os.environ.get("TASK_SECRET_FILE", "/app/issuer/task_secret"))
     client = None
     supervisor = ReadmeDemoSupervisor()
     if provider == "gemini":
@@ -123,6 +126,7 @@ def create_compose_gateway() -> FastAPI:
             os.environ.get("EXECUTOR_URL", "http://executor:8001"),
         ),
         demo_private_key=key,
+        task_secret=task_secret,
     )
     if client is not None:
         original_lifespan = app.router.lifespan_context

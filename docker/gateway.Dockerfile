@@ -32,8 +32,8 @@ COPY scripts/run_demo.py /app/scripts/run_demo.py
 RUN useradd --uid 10001 --create-home \
     --shell /usr/sbin/nologin appuser
 
-RUN mkdir -p /app/data /app/issuer /app/verifier \
-    && chown appuser:appuser /app/data /app/issuer /app/verifier \
+RUN mkdir -p /app/data /app/issuer /app/verifier /app/agent_key \
+    && chown appuser:appuser /app/data /app/issuer /app/verifier /app/agent_key \
     && chmod 0700 /app/issuer
 
 USER appuser

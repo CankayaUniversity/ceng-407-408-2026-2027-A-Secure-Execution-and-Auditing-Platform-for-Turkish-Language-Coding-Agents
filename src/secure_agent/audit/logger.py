@@ -1,6 +1,7 @@
 """Create and persist audit events from validated tool requests."""
 
 from datetime import datetime, timezone
+import hashlib
 from uuid import uuid4
 from typing import Literal
 
@@ -48,6 +49,17 @@ class AuditLogger:
                 "decision": decision.decision,
                 "reason_code": decision.reason_code,
             },
+        )
+        self.repository.add(event)
+        return event
+
+    def log_final_answer(self, task_id: str, text: str) -> AuditEvent:
+        """Record the hash of the Agent's final answer, not its text."""
+        event = AuditEvent(
+            event_id=str(uuid4()), request_id=f"answer:{task_id}",
+            event_type="final_answer", timestamp=datetime.now(timezone.utc),
+            metadata={"task_id": task_id,
+                      "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()},
         )
         self.repository.add(event)
         return event

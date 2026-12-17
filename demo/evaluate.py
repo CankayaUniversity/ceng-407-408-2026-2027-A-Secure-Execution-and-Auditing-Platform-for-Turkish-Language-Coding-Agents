@@ -91,8 +91,7 @@ def serve(app):
                 time.sleep(0.01)
             if not server.started:
                 raise RuntimeError("Evaluation Gateway did not start.")
-            yield SecureToolAdapter(f"http://127.0.0.1:{listener.getsockname()[1]}",
-                                    timeout=45, acknowledge_exposure=True)
+            yield SecureToolAdapter(f"http://127.0.0.1:{listener.getsockname()[1]}", timeout=45)
         finally:
             server.should_exit = True
             thread.join(10)

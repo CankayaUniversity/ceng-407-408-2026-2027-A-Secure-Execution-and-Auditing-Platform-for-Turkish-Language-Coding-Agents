@@ -20,6 +20,8 @@ COPY agent/ /app/agent/
 COPY src/secure_agent/common/schemas.py /app/src/secure_agent/common/schemas.py
 COPY src/secure_agent/provenance/models.py /app/src/secure_agent/provenance/models.py
 
+RUN mkdir -p /app/agent_key && chown agentuser:agentuser /app/agent_key
+
 USER agentuser
 
 # Start with the existing mock model.

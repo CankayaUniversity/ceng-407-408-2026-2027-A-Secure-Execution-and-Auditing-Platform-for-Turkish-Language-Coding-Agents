@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from secure_agent.audit.logger import AuditLogger
 from secure_agent.audit.repository import AuditRepository
+from secure_agent.gateway.answer_check import TaskJournal
 from secure_agent.gateway.routes import router
 from secure_agent.gateway.orchestrator import SecurityOrchestrator
 from secure_agent.security.supervisor import Supervisor
@@ -29,8 +30,12 @@ def create_app(
     demo_executor: Executor | ReadOnlyExecutorClient | None = None,
     supervisor: Supervisor | ReadmeDemoSupervisor | None = None,
     demo_private_key: Ed25519PrivateKey | None = None,
+    task_secret: bytes | None = None,
 ) -> FastAPI:
-    """Create a Gateway with file-backed audit storage."""
+    """Create a Gateway with file-backed audit storage.
+
+    With task_secret, every request must carry its task's key (gateway/task_keys.py).
+    """
     if demo_executor is not None and policy_engine is None:
         raise ValueError("Demo execution requires a trusted policy engine.")
     if demo_executor is not None and demo_private_key is None:
@@ -43,6 +48,8 @@ def create_app(
         app.state.audit_logger = AuditLogger(AuditRepository(path))
         app.state.demo_executor = demo_executor
         app.state.demo_private_key = demo_private_key
+        app.state.task_secret = task_secret
+        app.state.journal = TaskJournal()
         app.state.provenance_recorder = None
         graph_provider = None
         if policy_engine is not None:

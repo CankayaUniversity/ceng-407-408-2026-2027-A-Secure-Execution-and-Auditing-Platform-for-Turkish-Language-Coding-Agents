@@ -19,9 +19,11 @@ services:
     volumes:
       - audit_data:/app/data
       - issuer_keys:/app/issuer:ro
+    # gateway_egress publishes the port and reaches the Supervisor's LLM.
     networks:
       - agent_gateway
       - executor_internal
+      - gateway_egress
     restart: unless-stopped
 
   keygen:
@@ -36,6 +38,7 @@ services:
     volumes:
       - issuer_keys:/app/issuer
       - verifier_keys:/app/verifier
+      - agent_keys:/app/agent_key
     restart: "no"
 
   agent:
@@ -44,13 +47,21 @@ services:
       dockerfile: docker/agent.Dockerfile
     profiles:
       - demo
-    command: ["python", "-m", "agent.agent_loop", "--llm-mode", "mock", "--gateway-url", "http://gateway:8000", "--acknowledge-exposure"]
+    command: ["python", "-m", "agent.agent_loop", "--llm-mode", "mock", "--gateway-url", "http://gateway:8000"]
     depends_on:
       gateway:
         condition: service_healthy
+      llm_egress:
+        condition: service_started
+    # The Agent's network has no route out; only its LLM is reachable, through llm_egress.
     environment:
+      HTTPS_PROXY: http://llm_egress:3128
+      https_proxy: http://llm_egress:3128
       NO_PROXY: gateway,executor,127.0.0.1,localhost
       no_proxy: gateway,executor,127.0.0.1,localhost
+      AGENT_TASK_KEY_FILE: /app/agent_key/task.key
+    volumes:
+      - agent_keys:/app/agent_key:ro
     init: true
     read_only: true
     cap_drop:
@@ -62,6 +73,28 @@ services:
     pids_limit: 64
     networks:
       - agent_gateway
+    restart: "no"
+
+  llm_egress:
+    build:
+      context: .
+      dockerfile: docker/egress.Dockerfile
+    profiles:
+      - demo
+    environment:
+      EGRESS_ALLOW: ${LLM_EGRESS_ALLOW:-generativelanguage.googleapis.com:443}
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: "0.25"
+    mem_limit: 64m
+    pids_limit: 32
+    networks:
+      - agent_gateway
+      - llm_egress
     restart: "no"
 
   executor:
@@ -107,6 +140,13 @@ services:
 networks:
   agent_gateway:
     driver: bridge
+    internal: true
+
+  gateway_egress:
+    driver: bridge
+
+  llm_egress:
+    driver: bridge
 
   executor_internal:
     driver: bridge
@@ -118,3 +158,4 @@ volumes:
   executor_state:
   issuer_keys:
   verifier_keys:
+  agent_keys:

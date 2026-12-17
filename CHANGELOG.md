@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Agent gaps closed
+
+- A Gateway refusal (HTTP 403) goes to the model as a `denied` result; the run
+  continues. `denied` and `review` results no longer stop the run.
+- The step limit counts tool calls (default 8); the model then gets one turn
+  without tools to answer.
+- The final answer is kept (`final_text`) and checked by the Gateway
+  (`POST /tasks/{task_id}/answer`): the user gets the Gateway's own "done" list
+  and a warning for each link or command, with its source. No LLM is used.
+- Every successful read is acknowledged; `--acknowledge-exposure` is removed.
+- The default Gateway wait is 150 seconds.
+- Task keys: the Compose Gateway accepts a call only with its task's
+  `X-Task-Key` (HMAC of the task ID).
+- The Agent's Compose network is internal; a real model is reached only through
+  the `llm_egress` allow-list proxy.
+
 ## 0.1.0 — 2026-11-08 (local release preparation)
 
 ### Included
