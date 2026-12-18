@@ -119,7 +119,16 @@ def create_compose_gateway() -> FastAPI:
         client = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL),
                               env_file=os.environ.get("GEMINI_ENV_FILE"))
         supervisor = Supervisor(registry=registry, llm_client=client)
+    # Optional: GATEWAY_VERSION=version_4 selects a lane order (see gateway/versions.py).
+    version = os.environ.get("GATEWAY_VERSION") or None
+    approve = None
+    if version is not None:
+        from secure_agent.gateway.approval import ApprovalStore
+
+        approve = ApprovalStore(os.environ.get("APPROVALS_DB", "data/approvals.db")).ask
     app = create_app(
+        version=version,
+        approve=approve,
         policy_engine=policy,
         supervisor=supervisor,
         demo_executor=ReadOnlyExecutorClient(

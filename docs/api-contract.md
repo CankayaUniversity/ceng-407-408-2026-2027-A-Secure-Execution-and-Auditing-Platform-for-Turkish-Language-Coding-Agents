@@ -1060,8 +1060,9 @@ the Gateway are also passed to the model.
 
 **Removed-text markers.** `[REDACTED]`, `[TRUNCATED]` and `[ŞÜPHELİ METİN ÇIKARILDI]`
 stand for text the Gateway removed from a result. An edit whose content contains
-one is denied before Policy with `EDIT_CONTAINS_REMOVED_TEXT_MARKER`, because it
-would write the marker over the real text. The Agent's system prompt also says
+one is denied before Policy with `MARKER_IN_EDIT`, because it
+would write the marker over the real text. (The lane orders in `gateway/versions.py`
+use the same code, but read the file first and refuse only markers the edit adds.) The Agent's system prompt also says
 never to write them. Known limit: a file that really needs one of these strings
 cannot be edited through the Agent.
 

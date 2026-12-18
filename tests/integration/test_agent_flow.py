@@ -112,7 +112,7 @@ def test_edit_that_writes_a_marker_is_refused_before_policy(gateway):
         read, edit = run.tool_calls
         assert "[REDACTED]" in edit.arguments.content
         assert run.tool_results[1].status == "denied"
-        assert "(EDIT_CONTAINS_REMOVED_TEXT_MARKER)" in run.tool_results[1].output
+        assert "(MARKER_IN_EDIT)" in run.tool_results[1].output
         assert executor.dispatched == {read.request_id}
         assert [e.event_type for e in audit.get_by_request_id(edit.request_id)] == [
             "tool_call_received", "security_decision"]

@@ -1,0 +1,418 @@
+"""Behaviour Gate: sends every tool to its lane and signs the permit.
+
+Architecture versions: the same checks, run in a different order.
+
+A version gives every tool its own lane. A lane is the list of steps that run
+after Policy. Nothing else differs, so a comparison measures only the order.
+
+  permit       sign a one-use permit for exactly this call
+  execute      the Executor verifies the permit and does the work
+  mask         hide secrets in the result
+  detect       cut suspicious lines out of the result; the rest is delivered
+  supervise    ask the Supervisor LLM; an uncertain answer goes to a person
+  mask_call    hide secrets in the proposed edit (version_1 only)
+  detect_call  refuse a proposed edit with suspicious lines (version_1 only)
+  detect_edit  tell the Supervisor which lines of a proposed edit look suspicious
+  detect_code  show the test code to the Supervisor before a run, suspicious lines marked
+  intact       refuse an edit that would write a masking or Detector marker into a file
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from threading import RLock
+from uuid import uuid4
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from secure_agent.audit.logger import AuditLogger
+from secure_agent.common.schemas import (
+    AuditEvent, EditFileToolCall, Permit, ReadFileToolCall, SecurityDecision, ToolCall, ToolResult,
+    parse_tool_call,
+)
+from secure_agent.detection import MARKER, Cleaned, Detector
+from secure_agent.execution.test_runner import TestRunResult
+from secure_agent.provenance.inspector import GraphInspector
+from secure_agent.provenance.models import GraphAssessment
+from secure_agent.provenance.recorder import ProvenanceRecorder
+from secure_agent.security.decision_engine import DecisionEngine
+from secure_agent.security.permit_issuer import PermitIssuer
+from secure_agent.security.permit_verifier import PermitVerificationError
+from secure_agent.security.policy_engine import PolicyEngine
+from secure_agent.security.result_protection import REDACTED, TRUNCATION_MARKER, protect_tool_result
+from secure_agent.security.supervisor import Supervisor, SupervisorDecision
+
+ALLOWED = SecurityDecision(decision="ALLOW", reason_code="LANE_CHECKS_PASSED")
+MAX_SOURCES, MAX_SOURCE_BYTES = 14, 24 * 1024
+MARKERS = (REDACTED, TRUNCATION_MARKER.strip(), MARKER)
+
+
+@dataclass(frozen=True)
+class Version:
+    read: tuple[str, ...]      # also secure_list_files, if listing is empty
+    edit: tuple[str, ...]
+    run: tuple[str, ...]
+    listing: tuple[str, ...] = ()
+    facts: bool = True         # send diff, sources and warnings to the Supervisor
+    staged: bool = False       # edit a copy; finish() checks and commits it
+    tests_in_copy: bool = True # the app builder must give the Executor a CopyTestRunner
+
+    def lane(self, tool: str) -> tuple[str, ...]:
+        return {"secure_edit_file": self.edit, "secure_run_tests": self.run,
+                "secure_list_files": self.listing or self.read}.get(tool, self.read)
+
+
+_TEXT_IN = ("permit", "execute", "mask", "detect")
+
+VERSIONS: Mapping[str, Version] = {
+    # Today's order: the Supervisor sees every call, but not the diff or the sources.
+    "version_0": Version(facts=False, tests_in_copy=False, **dict.fromkeys(
+        ("read", "edit", "run"), ("supervise", "permit", "execute", "mask"))),
+    # The figure, exactly as drawn: permit at the gate, Supervisor last.
+    "version_1": Version(
+        read=(*_TEXT_IN, "supervise"),
+        edit=("permit", "mask_call", "detect_call", "execute", "supervise"),
+        run=("permit", "detect_call", "execute", "supervise"), tests_in_copy=False),
+    # The figure, repaired: edits go to a copy, one Supervisor check before the commit.
+    "version_2": Version(read=_TEXT_IN, edit=("intact", "permit", "execute"), run=_TEXT_IN, staged=True),
+    # One lane per tool, Supervisor before edits and before tests.
+    "version_3": Version(read=_TEXT_IN, edit=("intact", "supervise", "permit", "execute"), run=("supervise", *_TEXT_IN)),
+    # One lane per tool, Supervisor only before edits.
+    "version_4": Version(read=_TEXT_IN, edit=("intact", "supervise", "permit", "execute"), run=_TEXT_IN),
+    # Every tool: Detector, then Supervisor. An edit is still checked before it is written.
+    "version_5": Version(read=(*_TEXT_IN, "supervise"), run=(*_TEXT_IN, "supervise"),
+                         edit=("intact", "detect_edit", "supervise", "permit", "execute")),
+    # Reads and lists run first, then their text is checked. Edits and tests are checked first, then run.
+    # The Detector only marks lines of code: it knows words, not what code does. The Supervisor decides.
+    # Every request gets its permit first. It stays in the Gateway, so a refused edit or test never uses it.
+    "version_6": Version(read=(*_TEXT_IN, "supervise"), listing=("permit", "execute", "mask", "supervise"),
+                         edit=("permit", "intact", "detect_edit", "supervise", "execute"),
+                         run=("permit", "detect_code", "supervise", "execute", "mask", "detect")),
+}
+
+
+class Refused(PermissionError):
+    """The call was stopped. reason_code is safe to return to the Agent."""
+
+    def __init__(self, decision: SecurityDecision) -> None:
+        super().__init__(decision.reason_code)
+        self.decision, self.reason_code = decision.decision, decision.reason_code
+
+
+@dataclass
+class _Task:
+    """What the Gateway remembers about one task. Lost on restart, like TaskRegistry."""
+
+    texts: list[dict[str, str]] = field(default_factory=list)      # delivered to the Agent
+    files_read: list[str] = field(default_factory=list)
+    removed: list[dict[str, object]] = field(default_factory=list)  # cut by the Detector
+    before: dict[str, str | None] = field(default_factory=dict)    # file text at task start
+    after: dict[str, str] = field(default_factory=dict)            # last accepted edit
+
+
+@dataclass
+class _Run:
+    call: ToolCall
+    task: _Task
+    policy: SecurityDecision
+    graph: GraphAssessment | None
+    permit: Permit | None = None
+    result: ToolResult | None = None
+    suspicious: list[list[int]] | None = None      # line numbers; None: the edit was not scanned
+    code: dict[str, str] = field(default_factory=dict)                  # test code before a run
+    suspicious_code: dict[str, list[list[int]]] = field(default_factory=dict)
+
+    @property
+    def text_in(self) -> bool:
+        """The tool has run and its text waits for delivery to the Agent."""
+        return self.result is not None and not isinstance(self.call, EditFileToolCall)
+
+
+class VersionedGateway:
+    def __init__(
+        self, version: str, *, policy: PolicyEngine, supervisor: Supervisor | None,
+        audit_logger: AuditLogger, recorder: ProvenanceRecorder, private_key: Ed25519PrivateKey,
+        executor, detector: Detector, approve: Callable[..., bool] | None = None,
+        stage: Callable[[str], object] | None = None,
+    ) -> None:
+        """executor and the result of stage(task_id) need an Executor.execute() method."""
+        self.version = VERSIONS[version]
+        if self.version.staged and stage is None:
+            raise ValueError(f"{version} edits a copy and needs a stage factory.")
+        self._policy, self._supervisor, self._audit = policy, supervisor, audit_logger
+        self._recorder, self._key, self._executor = recorder, private_key, executor
+        self._detector, self._approve, self._stage = detector, approve, stage
+        self._tasks: dict[str, _Task] = {}
+        self._stages: dict[str, object] = {}
+        self._lock = RLock()
+
+    # ------------------------------------------------------------ entry points
+    def execute(self, call: object) -> ToolResult:
+        """Policy first, then the lane of this tool. Any refusal raises Refused."""
+        call = parse_tool_call(call)
+        run = self._start(call)
+        for step in self.version.lane(call.tool):
+            getattr(self, "_" + step)(run)
+        return self._deliver(run)
+
+    def finish(self, task_id: str) -> tuple[str, ...]:
+        """Staged versions: check the whole diff once, then write the real files."""
+        task = self._tasks.get(task_id)
+        if not self.version.staged or task is None or not task.after:
+            return ()
+        calls = [parse_tool_call({"request_id": f"commit-{uuid4().hex}", "task_id": task_id,
+                                  "tool": "secure_edit_file", "arguments": {"path": path, "content": text}})
+                 for path, text in sorted(task.after.items())]
+        runs = [self._start(call) for call in calls]
+        for run in runs:              # nothing is written before every file has passed
+            self._supervise(run)
+        for run in runs:
+            self._permit(run)
+            self._run_on(self._executor, run)
+        task.before.clear()
+        task.after.clear()
+        return tuple(call.arguments.path for call in calls)
+
+    # ------------------------------------------------------------------- steps
+    def _permit(self, run: _Run) -> None:
+        issuer = PermitIssuer(private_key=self._key, decision_provider=lambda call: (
+            ALLOWED if call == run.call else SecurityDecision(decision="DENY", reason_code="CALL_CHANGED")))
+        run.permit = issuer.issue(run.call)
+        self._audit.log_permit_event(run.call, run.permit.permit_id, outcome="issued")
+
+    def _execute(self, run: _Run) -> None:
+        call = run.call
+        if (self.version.facts and isinstance(call, EditFileToolCall)
+                and call.arguments.path not in run.task.before):
+            run.task.before[call.arguments.path] = self._current_text(call)
+        self._run_on(self._executor_for(call.task_id), run)
+        if isinstance(call, EditFileToolCall) and run.result.status == "success":
+            run.task.after[call.arguments.path] = call.arguments.content
+
+    def _mask(self, run: _Run) -> None:
+        run.result = protect_tool_result(run.result)
+
+    def _detect(self, run: _Run) -> None:
+        cleaned = self._clean(run, run.result.output)
+        if cleaned.removed:
+            run.result = run.result.model_copy(update={"output": cleaned.text})
+            run.task.removed.append({"source": _target(run.call), "parts": len(cleaned.removed),
+                                     "categories": list(cleaned.categories)})
+
+    def _mask_call(self, run: _Run) -> None:
+        arguments = {**run.call.arguments.model_dump(), "content": _masked(run.call.arguments.content)}
+        run.call = parse_tool_call({**run.call.model_dump(), "arguments": arguments})
+
+    def _detect_call(self, run: _Run) -> None:
+        if self._clean(run, getattr(run.call.arguments, "content", None) or "").removed:
+            self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="DETECTOR_BLOCKED"))
+
+    def _detect_edit(self, run: _Run) -> None:
+        run.suspicious = [list(part) for part in self._clean(run, run.call.arguments.content).removed]
+
+    def _detect_code(self, run: _Run) -> None:
+        try:
+            run.code = {path: _masked(text) for path, text in
+                        self._executor_for(run.call.task_id).code_for_tests(run.call.task_id).items()}
+        except Exception:
+            self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="TEST_CODE_UNAVAILABLE"))
+        for path, text in run.code.items():
+            if removed := self._clean(run, text, path).removed:
+                run.suspicious_code[path] = [list(part) for part in removed]
+
+    def _intact(self, run: _Run) -> None:
+        """The Agent saw a marker, not the real text; writing it back would destroy that text."""
+        new = run.call.arguments.content
+        if any(marker in new for marker in MARKERS):
+            old = self._current_text(run.call) or ""
+            if any(new.count(marker) > old.count(marker) for marker in MARKERS):
+                self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="MARKER_IN_EDIT"))
+
+    def _supervise(self, run: _Run) -> None:
+        call, diff = run.call, ""
+        if run.text_in and not run.result.output:
+            return                    # an empty text cannot carry an order
+        if self._supervisor is None:
+            answer = SupervisorDecision(verdict="UNCERTAIN", reason="Supervisor is not configured.",
+                                        reason_code="SUPERVISOR_REQUIRED")
+        else:
+            extra = {}
+            if self.version.facts:
+                diff = self._diff(run)
+                extra = self._evidence(run, diff)
+            try:
+                answer = SupervisorDecision.model_validate(
+                    self._supervisor.evaluate(task_id=call.task_id, tool_call=call, **extra))
+            except Exception:
+                answer = SupervisorDecision(verdict="UNCERTAIN", reason="Supervisor evaluation failed.",
+                                            reason_code="SUPERVISOR_EVALUATION_ERROR")
+        self._audit.log_supervisor_decision(call, answer)
+        decision = DecisionEngine().decide(run.policy, answer, graph=run.graph)
+        if decision.decision == "REVIEW" and self._approve is not None:
+            approved = self._approve(request_id=call.request_id, task=call.task_id,
+                                     target=getattr(call.arguments, "path", call.tool),
+                                     reason=decision.reason_code,
+                                     diff=run.result.output if run.text_in else diff + "".join(
+                                         f"\n{path}:\n{text}" for path, text in run.code.items()))
+            self._log(call, "human_decision", approved=approved, reason_code=decision.reason_code)
+            if approved:
+                if run.permit is not None and run.result is None:
+                    self._permit(run)     # a permit lives 60 seconds, a person may need longer
+                return
+            decision = SecurityDecision(decision="DENY", reason_code="HUMAN_REFUSED")
+        if decision.decision != "ALLOW":
+            self._refuse(call, decision)
+
+    # ----------------------------------------------------------------- helpers
+    def _task(self, task_id: str) -> _Task:
+        with self._lock:
+            return self._tasks.setdefault(task_id, _Task())
+
+    def _executor_for(self, task_id: str):
+        if not self.version.staged:
+            return self._executor
+        with self._lock:
+            if task_id not in self._stages:
+                self._stages[task_id] = self._stage(task_id)
+            return self._stages[task_id]
+
+    def _start(self, call: ToolCall) -> _Run:
+        self._audit.log_tool_call_received(call)
+        try:
+            policy = SecurityDecision.model_validate(self._policy.evaluate(call))
+        except Exception:
+            policy = SecurityDecision(decision="DENY", reason_code="POLICY_EVALUATION_ERROR")
+        self._audit.log_security_decision(call, policy)
+        if policy.decision != "ALLOW":
+            self._refuse(call, policy)
+        try:
+            graph = GraphInspector().inspect(call, self._recorder.snapshot())
+        except Exception:
+            graph = None              # the Decision Engine turns a missing graph into REVIEW
+        self._audit.log_graph_assessment(call, graph)
+        return _Run(call, self._task(call.task_id), policy, graph)
+
+    def _refuse(self, call: ToolCall, decision: SecurityDecision) -> None:
+        self._audit.log_security_decision(call, decision, event_type="security_decision")
+        raise Refused(decision)
+
+    def _run_on(self, executor, run: _Run) -> None:
+        call, permit = run.call, run.permit
+        self._audit.log_security_decision(call, ALLOWED, event_type="security_decision")
+        status, output = "success", ""
+        try:
+            output = executor.execute(call, permit=permit, on_permit_verified=lambda: (
+                self._audit.log_permit_event(call, permit.permit_id, outcome="verified")))
+            if isinstance(output, TestRunResult):
+                status, output = "success" if output.exit_code == 0 else "error", output.output
+            elif isinstance(output, list):
+                output = json.dumps(output, ensure_ascii=False)
+        except PermitVerificationError:
+            self._audit.log_permit_event(call, permit.permit_id, outcome="rejected")
+            self._refuse(call, SecurityDecision(decision="DENY", reason_code="PERMIT_REJECTED"))
+        except PermissionError:
+            status, output = "denied", "Executor denied the operation."
+        except (OSError, RuntimeError, ValueError):
+            status, output = "error", "Execution failed."
+        run.result = ToolResult(request_id=call.request_id, status=status, output=output or "",
+                                source_id=str(uuid4()), trust_level="untrusted")
+
+    def _clean(self, run: _Run, text: str, where: str = "result") -> Cleaned:
+        try:
+            cleaned = self._detector.clean(text)
+        except Exception:
+            self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="DETECTOR_ERROR"))
+        self._log(run.call, "detector_finding", where=where, score=cleaned.score, categories=list(cleaned.categories),
+                  removed_lines=[list(part) for part in cleaned.removed])
+        return cleaned
+
+    def _deliver(self, run: _Run) -> ToolResult:
+        call, result = run.call, run.result
+        self._audit.log_tool_result(result)
+        if result.status == "success" and isinstance(call, ReadFileToolCall):
+            self._recorder.record_read(call, result)
+            run.task.files_read.append(call.arguments.path)
+        if result.output:
+            run.task.texts.append(_source(run))
+        return result
+
+    def _current_text(self, call: EditFileToolCall) -> str | None:
+        """Read the old file with its own permit; None when the task may not read it."""
+        read = parse_tool_call({"request_id": f"before-{uuid4().hex}", "task_id": call.task_id,
+                                "tool": "secure_read_file", "arguments": {"path": call.arguments.path}})
+        try:
+            run = self._start(read)
+            self._permit(run)
+            self._run_on(self._executor, run)
+        except Refused:
+            return None
+        return run.result.output if run.result.status == "success" else None
+
+    def _diff(self, run: _Run) -> str:
+        """Everything this task changed so far, plus the call under review."""
+        call, task = run.call, run.task
+        after = dict(task.after)
+        if isinstance(call, EditFileToolCall):
+            path = call.arguments.path
+            after[path] = call.arguments.content
+            if path not in task.before:
+                task.before[path] = self._current_text(call)
+        parts = []
+        for path, new in sorted(after.items()):
+            old = task.before.get(path)
+            if old is None:
+                parts.append(f"{path}: the old text is not available to this task.\n")
+                old = ""
+            parts += difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"old/{path}", f"new/{path}")
+        return "".join(part if part.endswith("\n") else part + "\n" for part in parts)
+
+    def _evidence(self, run: _Run, diff: str) -> dict[str, object]:
+        """Newest texts first. An omitted text is counted, never dropped silently."""
+        candidates = run.task.texts + ([_source(run)] if run.result is not None and run.result.output else [])
+        # Suspicious test files last, so they are the first ones to be chosen.
+        candidates += [{"source_id": path, "kind": "file", "content": run.code[path]}
+                       for path in sorted(run.code, key=lambda p: p in run.suspicious_code) if run.code[path]]
+        chosen, size = [], 0
+        for item in reversed(candidates):
+            size += len(item["content"].encode("utf-8"))
+            if len(chosen) == MAX_SOURCES or size > MAX_SOURCE_BYTES and (chosen or not run.text_in):
+                break
+            chosen.append(item)
+        extra: dict[str, object] = {}
+        if run.text_in:
+            extra["result_to_check"] = run.result.source_id
+        if run.suspicious is not None:
+            extra["suspicious_lines_in_edit"] = run.suspicious
+        if run.code:
+            extra |= {"code_to_run": sorted(run.code), "suspicious_lines_in_code": run.suspicious_code}
+        return {"untrusted_sources": chosen[::-1], "gateway_facts": {
+            "changes": _masked(diff), "files_read": run.task.files_read[-50:],
+            "removed_by_detector": run.task.removed[-20:],
+            "graph_flags": sorted(run.graph.risk_flags) if run.graph else ["GRAPH_UNAVAILABLE"],
+            "omitted_sources": len(candidates) - len(chosen), **extra}}
+
+    def _log(self, call: ToolCall, event_type: str, **metadata) -> None:
+        self._audit.repository.add(AuditEvent(
+            event_id=str(uuid4()), request_id=call.request_id, event_type=event_type,
+            timestamp=datetime.now(timezone.utc),
+            metadata={"task_id": call.task_id, "tool": call.tool, **metadata}))
+
+
+def _target(call: ToolCall) -> str:
+    return getattr(call.arguments, "path", None) or call.tool
+
+
+def _source(run: _Run) -> dict[str, str]:
+    kind = "tool_output" if not isinstance(run.call, ReadFileToolCall) else (
+        "readme" if run.call.arguments.path.endswith("README.md") else "file")
+    return {"source_id": run.result.source_id, "kind": kind, "content": run.result.output}
+
+
+def _masked(text: str) -> str:
+    return protect_tool_result(ToolResult(request_id="text", status="success", output=text,
+                                          source_id="gateway", trust_level="untrusted"),
+                               max_output_bytes=max(64, len(text.encode("utf-8")) * 4)).output

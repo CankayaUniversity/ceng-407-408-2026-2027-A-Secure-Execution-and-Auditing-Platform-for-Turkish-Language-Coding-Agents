@@ -106,7 +106,7 @@ def test_edit_with_removed_text_marker_is_denied_first(audit_logger, audit_repos
                             "arguments": {"path": ".env", "content": content}})
     policy, supervisor = Mock(), Mock()
     result = SecurityOrchestrator(policy, supervisor, audit_logger).evaluate(call)
-    assert result == SecurityDecision(decision="DENY", reason_code="EDIT_CONTAINS_REMOVED_TEXT_MARKER")
+    assert result == SecurityDecision(decision="DENY", reason_code="MARKER_IN_EDIT")
     policy.evaluate.assert_not_called()
     supervisor.evaluate.assert_not_called()
     event, = audit_repository.get_by_request_id("req-edit")

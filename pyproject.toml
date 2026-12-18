@@ -28,6 +28,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"secure_agent.detection.normalize" = ["data/*.json"]
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",

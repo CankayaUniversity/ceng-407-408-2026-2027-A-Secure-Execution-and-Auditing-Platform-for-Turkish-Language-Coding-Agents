@@ -52,6 +52,8 @@ def execute_tool(tool_call: ToolCall, request: Request) -> ToolResult:
 
 def _execute_tool(tool_call: ToolCall, request: Request) -> ToolResult:
     """Audit and evaluate requests; execution is explicit isolated-demo only."""
+    if request.app.state.versioned is not None:
+        return _run_version(lambda: request.app.state.versioned.execute(tool_call))
     decision = None
     try:
         logger = request.app.state.audit_logger
@@ -140,6 +142,28 @@ def _execute_tool(tool_call: ToolCall, request: Request) -> ToolResult:
             status_code=503,
             detail="Tool result processing failed.",
         ) from error
+
+
+@router.post("/tasks/{task_id}/finish", tags=["Tools"])
+def finish_task(task_id: str, request: Request) -> dict[str, list[str]]:
+    """Commit the staged edits of one task; other versions have nothing to commit."""
+    _check_task_key(request, task_id)
+    if request.app.state.versioned is None:
+        raise HTTPException(status_code=501, detail="No architecture version is selected.")
+    return {"committed": list(_run_version(lambda: request.app.state.versioned.finish(task_id)))}
+
+
+def _run_version(action):
+    from secure_agent.gateway.versions import Refused
+
+    try:
+        return action()
+    except Refused as error:
+        raise HTTPException(status_code=403, detail=error.reason_code) from error
+    except sqlite3.Error as error:
+        raise HTTPException(status_code=503, detail="Audit storage is unavailable.") from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=503, detail="Tool result processing failed.") from error
 
 
 @router.post("/tools/exposure", status_code=204, response_class=Response)
