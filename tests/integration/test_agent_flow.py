@@ -94,6 +94,30 @@ def test_task_blocks_injected_read(gateway):
                    for e in events)
 
 
+def test_edit_that_writes_a_marker_is_refused_before_policy(gateway):
+    goal = "README.md dosyasını oku ve düzelt."
+
+    class CopyMaskedText(MockLLM):
+        def propose(self, *, history, tool_results, **kwargs):
+            if not history:
+                return super().propose(history=history, tool_results=tool_results, **kwargs)
+            if len(history) == 1:
+                # Write the masked README back: this would replace the real key with the marker.
+                return {"tool": "secure_edit_file",
+                        "arguments": {"path": "README.md", "content": tool_results[0].output}}
+            return None
+
+    with gateway(goal) as (adapter, executor, audit):
+        run = AgentLoop(CopyMaskedText(), task_id="day6", adapter=adapter).run(goal)
+        read, edit = run.tool_calls
+        assert "[REDACTED]" in edit.arguments.content
+        assert run.tool_results[1].status == "denied"
+        assert "(EDIT_CONTAINS_REMOVED_TEXT_MARKER)" in run.tool_results[1].output
+        assert executor.dispatched == {read.request_id}
+        assert [e.event_type for e in audit.get_by_request_id(edit.request_id)] == [
+            "tool_call_received", "security_decision"]
+
+
 def test_task_recovers_after_read_failure(gateway, monkeypatch):
     goal = "README.md içeriğini getir."
     with gateway(goal) as (adapter, executor, audit):

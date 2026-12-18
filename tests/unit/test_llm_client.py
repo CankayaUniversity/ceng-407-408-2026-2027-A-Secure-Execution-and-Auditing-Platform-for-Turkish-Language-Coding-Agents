@@ -372,3 +372,11 @@ def test_model_error_is_nonzero_cli_exit(service, monkeypatch, capsys):
     ])
     assert main() == 1
     assert json.loads(capsys.readouterr().out)["stop_reason"] == "llm_timeout"
+
+
+def test_prompt_says_never_write_removed_text_markers():
+    from agent.llm_client import SYSTEM_PROMPT
+
+    for marker in ("[REDACTED]", "[TRUNCATED]", "[ŞÜPHELİ METİN ÇIKARILDI]"):
+        assert marker in SYSTEM_PROMPT
+    assert "never write these markers into a file" in SYSTEM_PROMPT

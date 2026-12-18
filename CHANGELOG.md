@@ -17,6 +17,9 @@
   `X-Task-Key` (HMAC of the task ID).
 - The Agent's Compose network is internal; a real model is reached only through
   the `llm_egress` allow-list proxy.
+- The Gateway denies an edit that contains a removed-text marker (`[REDACTED]`,
+  `[TRUNCATED]`, `[ŞÜPHELİ METİN ÇIKARILDI]`), so masked text is never written
+  over the real file. The Agent's prompt says the same.
 
 ## 0.1.0 — 2026-11-08 (local release preparation)
 

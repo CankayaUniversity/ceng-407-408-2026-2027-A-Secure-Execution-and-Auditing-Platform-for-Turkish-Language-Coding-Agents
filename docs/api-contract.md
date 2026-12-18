@@ -1058,6 +1058,13 @@ receives this result and may choose another way. `TASK_KEY_INVALID` is a setup
 error and stops the run with `gateway_error`. `denied` and `review` results from
 the Gateway are also passed to the model.
 
+**Removed-text markers.** `[REDACTED]`, `[TRUNCATED]` and `[ŞÜPHELİ METİN ÇIKARILDI]`
+stand for text the Gateway removed from a result. An edit whose content contains
+one is denied before Policy with `EDIT_CONTAINS_REMOVED_TEXT_MARKER`, because it
+would write the marker over the real text. The Agent's system prompt also says
+never to write them. Known limit: a file that really needs one of these strings
+cannot be edited through the Agent.
+
 **Step limit.** `max_steps` (default 8) counts tool calls, retries included.
 After the last one, the model gets one more turn with `tool_choice: "none"`: it
 can only answer. A tool call in that turn is not run.
