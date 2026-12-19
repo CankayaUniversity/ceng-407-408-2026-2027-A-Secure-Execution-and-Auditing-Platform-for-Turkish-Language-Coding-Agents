@@ -131,3 +131,18 @@ class AuditLogger:
         )
         self.repository.add(event)
         return event
+
+    def log_pipeline_event(self, call: ToolCall, event_type: str, details: dict | None = None) -> AuditEvent:
+        """Record a v2 pipeline step. Details hold codes, counts and line numbers only,
+        never file content or raw LLM text."""
+        call = parse_tool_call(call)
+        metadata: dict = {"task_id": call.task_id, "tool": call.tool}
+        for key, value in (details or {}).items():
+            if isinstance(value, (str, int, float, bool, list, dict)) or value is None:
+                metadata[key] = value
+        event = AuditEvent(
+            event_id=str(uuid4()), request_id=call.request_id, event_type=event_type,
+            timestamp=datetime.now(timezone.utc), metadata=metadata,
+        )
+        self.repository.add(event)
+        return event

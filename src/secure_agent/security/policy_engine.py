@@ -13,18 +13,20 @@ from __future__ import annotations
 
 import csv
 import logging
-from pathlib import Path
+from collections.abc import Iterable
+from pathlib import Path, PurePosixPath
 from threading import RLock
 from typing import get_args
 
 import casbin
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from secure_agent.common.schemas import (
     RunTestsToolCall,
     SecurityDecision,
     ToolCall,
     ToolName,
+    WorkspacePath,
     parse_tool_call,
 )
 from secure_agent.tasks.registry import TaskNotFoundError, TaskRegistry
@@ -54,6 +56,40 @@ def _validate_policy_rows(path: Path) -> None:
                 raise ValueError(f"Invalid policy record at line {line_number}.")
 
 
+_PATH_ADAPTER: TypeAdapter[WorkspacePath] = TypeAdapter(WorkspacePath)
+
+
+def _comparison_key(value: str) -> str:
+    """Canonical, case-folded spelling used ONLY to compare against restrictions.
+
+    The original call arguments are never rewritten; permits stay bound to them.
+    Collapses './' and '//' and ignores a trailing '/'. '..' is already rejected
+    by WorkspacePath. Case-folding keeps restrictions effective on case-insensitive
+    filesystems (src/A.py vs src/a.py).
+    """
+    return PurePosixPath(value).as_posix().casefold()
+
+
+def _restriction_set(values: Iterable[str], name: str) -> frozenset[str]:
+    """Validate user-chosen paths; a restriction can only narrow access."""
+    if isinstance(values, (str, bytes)):
+        raise TypeError(f"{name} must be a collection of paths, not a string.")
+    keys = set()
+    for value in values:
+        path = _PATH_ADAPTER.validate_python(value, strict=True)
+        key = _comparison_key(path)
+        if key == ".":
+            raise ValueError(f"{name}: the workspace root cannot be restricted by path.")
+        keys.add(key)
+    return frozenset(keys)
+
+
+def _is_restricted(path: str, restrictions: frozenset[str]) -> bool:
+    """True when path equals a restricted path or lies below a restricted folder."""
+    key = _comparison_key(path)
+    return any(key == entry or key.startswith(entry + "/") for entry in restrictions)
+
+
 class PolicyEngine:
     """Evaluate validated tool calls against registered scopes and global rules.
 
@@ -73,6 +109,8 @@ class PolicyEngine:
     ) -> None:
         self._registry = registry
         self._lock = RLock()
+        # task_id -> (no_read, no_edit). Written once per task, never widened.
+        self._restrictions: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
         try:
             model_file = Path(model_path).resolve(strict=True)
             policy_file = Path(policy_path).resolve(strict=True)
@@ -85,6 +123,31 @@ class PolicyEngine:
             raise PolicyConfigurationError(
                 "Cannot initialize the trusted authorization policy."
             ) from error
+
+    def set_task_restrictions(
+        self,
+        task_id: str,
+        *,
+        no_read: Iterable[str] = (),
+        no_edit: Iterable[str] = (),
+    ) -> None:
+        """Narrow one task's access with user preferences; call once per task.
+
+        Entries are exact workspace-relative paths or folders (a folder also
+        covers everything below it). Restrictions only ever remove access on top
+        of the registry scope and Casbin rules; they can never grant anything.
+        A path in no_read cannot be edited either. Test profiles are not paths
+        and are not affected. Raises on an unknown task, invalid path, or a
+        second call for the same task, so a restriction cannot be silently
+        replaced or loosened later.
+        """
+        self._registry.get(task_id)  # raises TaskNotFoundError for unknown tasks
+        read_keys = _restriction_set(no_read, "no_read")
+        edit_keys = _restriction_set(no_edit, "no_edit")
+        with self._lock:
+            if task_id in self._restrictions:
+                raise ValueError("Restrictions for this task are already set.")
+            self._restrictions[task_id] = (read_keys, edit_keys)
 
     def evaluate(self, call: ToolCall) -> SecurityDecision:
         """Return ALLOW or DENY with a stable reason code; never execute a tool.
@@ -110,6 +173,25 @@ class PolicyEngine:
             resource = validated_call.arguments.profile_id
         else:
             resource = validated_call.arguments.path
+
+        try:
+            with self._lock:
+                no_read, no_edit = self._restrictions.get(
+                    validated_call.task_id, (frozenset(), frozenset())
+                )
+            if not isinstance(validated_call, RunTestsToolCall):
+                blocked = _is_restricted(resource, no_read)
+                if validated_call.tool == "secure_edit_file":
+                    blocked = blocked or _is_restricted(resource, no_edit)
+                if blocked:
+                    return SecurityDecision(
+                        decision="DENY", reason_code="POLICY_USER_RESTRICTED"
+                    )
+        except Exception:
+            _LOGGER.exception("Restriction check failed; denying the request.")
+            return SecurityDecision(
+                decision="DENY", reason_code="POLICY_EVALUATION_ERROR"
+            )
 
         try:
             with self._lock:
