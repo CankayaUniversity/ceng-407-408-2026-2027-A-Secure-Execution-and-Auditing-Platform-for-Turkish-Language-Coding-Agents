@@ -1063,8 +1063,44 @@ stand for text the Gateway removed from a result. An edit whose content contains
 one is denied before Policy with `MARKER_IN_EDIT`, because it
 would write the marker over the real text. (The lane orders in `gateway/versions.py`
 use the same code, but read the file first and refuse only markers the edit adds.) The Agent's system prompt also says
-never to write them. Known limit: a file that really needs one of these strings
-cannot be edited through the Agent.
+never to write `[REDACTED]` or `[TRUNCATED]`. Known limit: a file that really needs
+one of these strings cannot be edited through the Agent.
+
+**Hidden lines.** An edit replaces the whole file, so a line that was hidden from the
+Agent would be deleted. In `version_2` to `version_7` the Agent keeps each
+`[ŞÜPHELİ METİN ÇIKARILDI]` line in its place and the Gateway puts the real text back
+(step `restore`, audit event `hidden_text_restored`) before it signs the permit. The
+Agent and the edit check never see the real text; the Supervisor gets the marker and
+`hidden_lines_kept`. Refusals:
+
+- `HIDDEN_TEXT_MISSING keep every ... line in its place, <n> in this file`: the edit
+  has fewer or more marker lines than the last read.
+- `HIDDEN_TEXT_UNAVAILABLE`: the Agent saw only part of the file (`[TRUNCATED]`), or
+  the hidden text cannot be matched to its lines.
+
+Limits: the Agent cannot delete or change a hidden line, and the Gateway cannot tell if
+the Agent moved two markers. The default path and `version_0`/`version_1` do not do this.
+
+**Python syntax.** An edit to a `.py` file that does not parse is denied with
+`PYTHON_SYNTAX_ERROR line <n>`, so nothing is written and the Agent can send a
+corrected file. The code is only parsed, never run. Lane orders without the
+`intact` step (`version_0`, `version_1`) do not check this.
+
+**Failed test run.** An `error` result from `secure_run_tests` goes to the model,
+which may repair its edit and run the tests again, or report the failure. It
+counts toward `max_steps`. A failed read or list is retried; a failed edit still
+stops the run with `tool_error`.
+
+**Model errors.** A model request has no side effects. After HTTP 429, 500, 502,
+503 or 504 the client asks again, at most twice, after 2 and then 8 seconds. A
+malformed reply (two tool calls, wrong arguments, cut JSON) is never executed; the
+model gets one fixed correction message and one new attempt, which is not counted
+in `max_steps`. Refusals, timeouts, connection failures and other HTTP errors stop
+the run with `llm_error` or `llm_timeout`.
+
+**Test profile names.** The `secure_run_tests` description lists the registered
+`profile_id` values. A new profile in `configs/test_profiles.yaml` must be added
+there too; a unit test checks this. Task scope still decides what may run.
 
 **Step limit.** `max_steps` (default 8) counts tool calls, retries included.
 After the last one, the model gets one more turn with `tool_choice: "none"`: it

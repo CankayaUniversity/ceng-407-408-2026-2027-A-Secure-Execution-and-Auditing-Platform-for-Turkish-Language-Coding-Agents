@@ -156,7 +156,6 @@ def test_task_stops_at_step_limit(gateway):
 @pytest.mark.parametrize(("tool", "arguments", "status", "reason", "attempts"), [
     ("secure_list_files", {"path": "."}, "error", "tool_error", 2),
     ("secure_edit_file", {"path": "a.py", "content": "x"}, "error", "tool_error", 1),
-    ("secure_run_tests", {"profile_id": "unit"}, "error", "tool_error", 1),
 ])
 def test_retry_only_on_read_only_tool_errors(tool, arguments, status, reason, attempts):
     model = Mock()
@@ -170,6 +169,28 @@ def test_retry_only_on_read_only_tool_errors(tool, arguments, status, reason, at
     assert run.stop_reason == reason and run.error
     assert run.steps == adapter.execute.call_count == len(run.tool_results) == attempts
     model.propose.assert_called_once()
+
+
+def test_failed_test_run_goes_to_the_model_which_can_repair():
+    proposals = [
+        {"tool": "secure_run_tests", "arguments": {"profile_id": "unit"}},
+        {"tool": "secure_edit_file", "arguments": {"path": "a.py", "content": "x = 1\n"}},
+        {"tool": "secure_run_tests", "arguments": {"profile_id": "unit"}},
+        "Testler geçti.",
+    ]
+    model = Mock()
+    model.propose.side_effect = proposals
+    statuses = iter(["error", "success", "success"])
+    adapter = Mock()
+    adapter.execute.side_effect = lambda call: {
+        "request_id": call.request_id, "status": next(statuses), "source_id": "src",
+        "output": "SyntaxError", "trust_level": "untrusted",
+    }
+    adapter.submit_answer.return_value = None
+    run = AgentLoop(model, task_id="day6", adapter=adapter).run("İşlemi yap.")
+    assert run.stop_reason == "model_finished" and run.error is None
+    assert run.final_text == "Testler geçti."
+    assert [r.status for r in run.tool_results] == ["error", "success", "success"]
 
 
 @pytest.mark.parametrize("status", ["denied", "review"])

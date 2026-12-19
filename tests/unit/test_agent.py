@@ -3,11 +3,13 @@
 from http.client import IncompleteRead
 from io import BytesIO
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from agent.agent_loop import AgentLoop, MockLLM
@@ -65,6 +67,15 @@ def test_four_tool_schemas_follow_shared_argument_contracts(name, required):
     assert parameters["type"] == "object"
     assert parameters["required"] == required
     assert parameters["additionalProperties"] is False
+
+
+def test_model_is_told_every_registered_test_profile():
+    # The Agent image has no configs/, so the names are repeated in the tool description.
+    config = Path(__file__).parents[2] / "configs/test_profiles.yaml"
+    profiles = yaml.safe_load(config.read_text(encoding="utf-8"))["profiles"]
+    run_tests, = (s["function"] for s in get_tool_schemas()
+                  if s["function"]["name"] == "secure_run_tests")
+    assert run_tests["description"].endswith(f"Registered profile_id values: {', '.join(profiles)}.")
 
 
 class RepeatingModel:

@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from agent.agent_loop import AgentLoop, main
-from agent.llm_client import LLMClient, LLMConfig, MAX_RESPONSE_BYTES
+from agent.llm_client import CORRECTION, LLMClient, LLMConfig, MAX_RESPONSE_BYTES, RETRY_DELAYS
 from agent.tools import get_tool_schemas
 from secure_agent.common.schemas import AnswerReport, ToolResult
 
@@ -164,7 +164,8 @@ def test_request_only_history_never_fabricates_success(service):
 
 
 def invalid_responses():
-    cases = [b"not JSON", b"\xff", b"null", {}, {"choices": []}, {"choices": [None]}]
+    cases = [b"not JSON", b"\xff", b"null", {}, {"choices": []}, {"choices": [None]},
+             {"choices": [{"finish_reason": "stop", "message": None}]}]
     for reason in ("length", "content_filter", None, "stop"):
         value = completion()
         value["choices"][0]["finish_reason"] = reason
@@ -199,7 +200,11 @@ def invalid_responses():
 @pytest.mark.parametrize("body", invalid_responses())
 def test_invalid_model_response_never_reaches_gateway(service, body):
     requests, responses = service
-    responses.append(body)
+    choice = body["choices"][0] if isinstance(body, dict) and body.get("choices") else None
+    refused = bool(choice) and (choice["finish_reason"] == "content_filter"
+                                or "refusal" in (choice["message"] or {}))
+    attempts = 1 if refused else 2  # A refusal is never argued with.
+    responses.extend([body] * attempts)
 
     class Gateway:
         def execute(self, call):
@@ -208,9 +213,22 @@ def test_invalid_model_response_never_reaches_gateway(service, body):
     result = AgentLoop(client(), task_id="task-001", adapter=Gateway()).run("Dosyayı oku.")
     assert result.stop_reason == "llm_error"
     assert result.tool_calls == result.tool_results == ()
-    assert len(requests) == 1
+    assert len(requests) == attempts
     assert "invalid or incomplete" in result.error
     assert "test-secret" not in result.error
+
+
+def test_model_corrects_one_invalid_reply(service, gateway):
+    requests, responses = service
+    bad = completion(arguments={"file": "ZARARLI"})
+    bad["choices"][0]["message"]["tool_calls"] *= 2
+    responses.extend([bad, completion(), finished()])
+    result = AgentLoop(client(), task_id="task-001", adapter=gateway).run("Dosyayı oku.")
+    assert result.stop_reason == "model_finished"
+    assert len(result.tool_calls) == 1
+    assert requests[1][1]["messages"][-1] == {"role": "user", "content": CORRECTION}
+    assert "ZARARLI" not in json.dumps(requests[1][1], ensure_ascii=False)
+    assert CORRECTION not in json.dumps(requests[2][1], ensure_ascii=False)
 
 
 @pytest.mark.parametrize("failure, stop_reason", [
@@ -231,17 +249,39 @@ def test_model_network_errors_stop_without_retry(service, failure, stop_reason):
     assert "private" not in result.error
 
 
-@pytest.mark.parametrize("status", [301, 307, 401, 429, 500])
-def test_http_errors_do_not_leak_provider_body_or_retry(service, status):
-    requests, responses = service
-    responses.append(HTTPError(
+def http_error(status):
+    return HTTPError(
         "https://models.example/v1/chat/completions", status, "private-details", {},
         BytesIO(b"test-secret private response"),
-    ))
+    )
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    seconds = []
+    monkeypatch.setattr("agent.llm_client.time.sleep", seconds.append)
+    return seconds
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_busy_model_service_is_asked_again(service, gateway, waits, status):
+    requests, responses = service
+    responses.extend([completion(), http_error(status), http_error(status), finished()])
+    result = AgentLoop(client(), task_id="task-001", adapter=gateway).run("Dosyayı oku.")
+    assert result.stop_reason == "model_finished"
+    assert len(result.tool_calls) == 1
+    assert waits == list(RETRY_DELAYS)
+    assert requests[1][1] == requests[2][1] == requests[3][1]
+
+
+@pytest.mark.parametrize("status, attempts", [(301, 1), (307, 1), (401, 1), (429, 3), (503, 3)])
+def test_http_errors_are_bounded_and_do_not_leak_provider_body(service, waits, status, attempts):
+    requests, responses = service
+    responses.extend(http_error(status) for _ in range(attempts))
     result = AgentLoop(client(), task_id="task-001").run("Dosyayı oku.")
     assert result.stop_reason == "llm_error"
     assert result.error == f"LLM returned HTTP {status}."
-    assert len(requests) == 1
+    assert len(requests) == attempts
 
 
 def test_oversized_response_is_rejected(service):
@@ -374,9 +414,25 @@ def test_model_error_is_nonzero_cli_exit(service, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["stop_reason"] == "llm_timeout"
 
 
-def test_prompt_says_never_write_removed_text_markers():
+def test_prompt_explains_removed_text_markers():
     from agent.llm_client import SYSTEM_PROMPT
 
     for marker in ("[REDACTED]", "[TRUNCATED]", "[ŞÜPHELİ METİN ÇIKARILDI]"):
         assert marker in SYSTEM_PROMPT
-    assert "never write these markers into a file" in SYSTEM_PROMPT
+    assert "Never write [REDACTED] or [TRUNCATED] into a file" in SYSTEM_PROMPT
+    assert "keep each of these lines unchanged and in its place" in SYSTEM_PROMPT
+
+
+def test_provider_signature_is_sent_back_with_its_call(service, gateway):
+    requests, responses = service
+    signature = {"google": {"thought_signature": "sig-1"}}
+    signed = completion()
+    signed["choices"][0]["message"]["tool_calls"][0]["extra_content"] = signature
+    responses.extend([signed, completion("secure_list_files", {"path": "."}), finished()])
+    result = AgentLoop(client(), task_id="task", adapter=gateway).run("README dosyasını oku.")
+
+    assert result.stop_reason == "model_finished"
+    replayed = [message["tool_calls"][0] for message in requests[-1][1]["messages"]
+                if message.get("tool_calls")]
+    assert replayed[0]["extra_content"] == signature
+    assert "extra_content" not in replayed[1]

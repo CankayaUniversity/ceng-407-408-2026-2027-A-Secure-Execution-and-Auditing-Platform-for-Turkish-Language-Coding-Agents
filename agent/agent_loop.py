@@ -69,6 +69,8 @@ class AgentLoop:
     only requests are generated; no operation is executed.
     A denied or review result goes to the model, which may choose another way.
     Only an explicit error result for a read or list operation permits a retry.
+    A failed test run goes to the model, which may repair its edit or report it.
+    Any other error result, such as a failed edit, ends the run.
     Transport failures can occur after execution and terminate the run.
     With an adapter, the final answer goes through the Gateway's answer check;
     if that fails, the answer is withheld.
@@ -137,7 +139,7 @@ class AgentLoop:
                 return AgentRun(tuple(calls), step, "gateway_error", tuple(results), str(error))
 
             results.append(result)
-            if result.status in {"success", "denied", "review"}:
+            if result.status in {"success", "denied", "review"} or call.tool == "secure_run_tests":
                 retries = 0
             elif call.tool in {"secure_read_file", "secure_list_files"} and retries < self.max_retries:
                 retries += 1

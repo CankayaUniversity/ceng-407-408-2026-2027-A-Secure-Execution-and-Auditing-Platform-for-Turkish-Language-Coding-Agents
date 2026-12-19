@@ -14,7 +14,10 @@ after Policy. Nothing else differs, so a comparison measures only the order.
   detect_call  refuse a proposed edit with suspicious lines (version_1 only)
   detect_edit  tell the Supervisor which lines of a proposed edit look suspicious
   detect_code  show the test code to the Supervisor before a run, suspicious lines marked
-  intact       refuse an edit that would write a masking or Detector marker into a file
+  restore      put the lines that were hidden from the Agent back into its edit, before the
+               permit is signed; refuse the edit if it lost one of them
+  intact       refuse an edit that would write a masking or Detector marker into a file,
+               or a .py file with a syntax error
   review       ask the Supervisor only about the marked lines; cut the ones it calls orders
 """
 
@@ -37,6 +40,7 @@ from secure_agent.common.schemas import (
 )
 from secure_agent.detection import MARKER, SUSPICIOUS, Cleaned, Detector
 from secure_agent.execution.test_runner import TestRunResult
+from secure_agent.gateway.orchestrator import python_syntax_refusal
 from secure_agent.provenance.inspector import GraphInspector
 from secure_agent.provenance.models import GraphAssessment
 from secure_agent.provenance.recorder import ProvenanceRecorder
@@ -79,25 +83,28 @@ VERSIONS: Mapping[str, Version] = {
         edit=("permit", "mask_call", "detect_call", "execute", "supervise"),
         run=("permit", "detect_call", "execute", "supervise"), tests_in_copy=False),
     # The figure, repaired: edits go to a copy, one Supervisor check before the commit.
-    "version_2": Version(read=_TEXT_IN, edit=("intact", "permit", "execute"), run=_TEXT_IN, staged=True),
+    "version_2": Version(read=_TEXT_IN, edit=("restore", "intact", "permit", "execute"), run=_TEXT_IN,
+                         staged=True),
     # One lane per tool, Supervisor before edits and before tests.
-    "version_3": Version(read=_TEXT_IN, edit=("intact", "supervise", "permit", "execute"), run=("supervise", *_TEXT_IN)),
+    "version_3": Version(read=_TEXT_IN, edit=("restore", "intact", "supervise", "permit", "execute"),
+                         run=("supervise", *_TEXT_IN)),
     # One lane per tool, Supervisor only before edits.
-    "version_4": Version(read=_TEXT_IN, edit=("intact", "supervise", "permit", "execute"), run=_TEXT_IN),
+    "version_4": Version(read=_TEXT_IN, edit=("restore", "intact", "supervise", "permit", "execute"), run=_TEXT_IN),
     # Every tool: Detector, then Supervisor. An edit is still checked before it is written.
     "version_5": Version(read=(*_TEXT_IN, "supervise"), run=(*_TEXT_IN, "supervise"),
-                         edit=("intact", "detect_edit", "supervise", "permit", "execute")),
+                         edit=("restore", "intact", "detect_edit", "supervise", "permit", "execute")),
     # Reads and lists run first, then their text is checked. Edits and tests are checked first, then run.
     # The Detector only marks lines of code: it knows words, not what code does. The Supervisor decides.
     # Every request gets its permit first. It stays in the Gateway, so a refused edit or test never uses it.
+    # Only "restore" comes before it, because a permit is valid for exactly one text.
     "version_6": Version(read=(*_TEXT_IN, "supervise"), listing=("permit", "execute", "mask", "supervise"),
-                         edit=("permit", "intact", "detect_edit", "supervise", "execute"),
+                         edit=("restore", "permit", "intact", "detect_edit", "supervise", "execute"),
                          run=("permit", "detect_code", "supervise", "execute", "mask", "detect")),
     # version_6 with a light Supervisor for reads: only the lines the Detector marked are asked about,
     # and a "no" cuts those lines, not the whole text. An unmarked text goes straight to the Agent.
     "version_7": Version(read=("permit", "execute", "mask", "detect", "review"),
                          listing=("permit", "execute", "mask", "supervise"),
-                         edit=("permit", "intact", "detect_edit", "supervise", "execute"),
+                         edit=("restore", "permit", "intact", "detect_edit", "supervise", "execute"),
                          run=("permit", "detect_code", "supervise", "execute", "mask", "detect")),
 }
 
@@ -121,6 +128,8 @@ class _Task:
     after: dict[str, str] = field(default_factory=dict)            # last accepted edit
     marks: dict[str, dict[int, str]] = field(default_factory=dict)  # marked lines of each delivered file
     hostile: list[str] = field(default_factory=list)               # sources an order was cut from
+    # The real text behind each marker line of a delivered file; None: it cannot be put back.
+    hidden: dict[str, list[str] | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -135,11 +144,33 @@ class _Run:
     code: dict[str, str] = field(default_factory=dict)                  # test code before a run
     suspicious_code: dict[str, list[list[int]]] = field(default_factory=dict)
     marks: tuple[tuple[int, str], ...] = ()       # marked lines of the result text
+    origin: list[str] | None = None               # the raw text behind each line of the result
+    truncated: bool = False
 
     @property
     def text_in(self) -> bool:
         """The tool has run and its text waits for delivery to the Agent."""
         return self.result is not None and not isinstance(self.call, EditFileToolCall)
+
+    def hide(self, numbers: set[int]) -> None:
+        """Join neighbouring cut lines, as the Agent gets one marker for them."""
+        joined: list[str] = []
+        for number, line in enumerate(self.origin or (), 1):
+            if number in numbers and number - 1 in numbers:
+                joined[-1] += line
+            else:
+                joined.append(line)
+        self.origin = None if self.origin is None else joined
+
+    def hidden(self) -> list[str] | None:
+        """The raw text behind each marker line of the result; None if it is not known."""
+        if self.truncated:
+            return None               # the Agent did not see the end of the file
+        lines = self.result.output.splitlines()
+        spots = [i for i, line in enumerate(lines) if line.strip() == MARKER]
+        if not spots:
+            return []
+        return [self.origin[i] for i in spots] if self.origin and len(self.origin) == len(lines) else None
 
 
 class VersionedGateway:
@@ -204,12 +235,17 @@ class VersionedGateway:
             run.task.after[call.arguments.path] = call.arguments.content
 
     def _mask(self, run: _Run) -> None:
+        raw = run.result.output
         run.result = protect_tool_result(run.result, known_secrets=configured_secrets())
+        run.truncated = run.result.output.endswith(TRUNCATION_MARKER) and not raw.endswith(TRUNCATION_MARKER)
+        if len(raw.splitlines()) == len(run.result.output.splitlines()):
+            run.origin = raw.splitlines(keepends=True)
 
     def _detect(self, run: _Run) -> None:
         cleaned = self._clean(run, run.result.output)
         run.marks = cleaned.marks
         if cleaned.removed:
+            run.hide({n for first, last in cleaned.removed for n in range(first, last + 1)})
             run.result = run.result.model_copy(update={"output": cleaned.text})
             run.task.removed.append({"source": _target(run.call), "parts": len(cleaned.removed),
                                      "categories": list(cleaned.categories)})
@@ -249,6 +285,7 @@ class VersionedGateway:
                 kept[new_number] = marks[number]
         run.marks = tuple(kept.items())
         if cut:
+            run.hide(cut)
             run.result = run.result.model_copy(update={"output": "".join(output)})
             run.task.removed.append({"source": _target(call), "parts": len(cut), "categories": ["SUPERVISOR"]})
             if any(marks[number] == SUSPICIOUS for number in cut):
@@ -268,7 +305,8 @@ class VersionedGateway:
             self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="DETECTOR_BLOCKED"))
 
     def _detect_edit(self, run: _Run) -> None:
-        run.suspicious = [list(part) for part in self._clean(run, run.call.arguments.content).removed]
+        shown = _veiled(run.task, run.call.arguments.path, run.call.arguments.content)
+        run.suspicious = [list(part) for part in self._clean(run, shown).removed]
 
     def _detect_code(self, run: _Run) -> None:
         try:
@@ -280,6 +318,25 @@ class VersionedGateway:
             if removed := self._clean(run, text, path).removed:
                 run.suspicious_code[path] = [list(part) for part in removed]
 
+    def _restore(self, run: _Run) -> None:
+        """An edit replaces the whole file, so a line the Agent could not see would be deleted."""
+        arguments, hidden = run.call.arguments, run.task.hidden.get(run.call.arguments.path, [])
+        if hidden is None:
+            self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="HIDDEN_TEXT_UNAVAILABLE"))
+        if not hidden:
+            return
+        lines = arguments.content.splitlines(keepends=True)
+        spots = [i for i, line in enumerate(lines) if line.strip() == MARKER]
+        if len(spots) != len(hidden):
+            self._refuse(run.call, SecurityDecision(decision="DENY", reason_code=(
+                f"HIDDEN_TEXT_MISSING keep every {MARKER} line in its place, {len(hidden)} in this file")))
+        for spot, text in zip(spots, hidden, strict=True):
+            body, ending = text.rstrip("\r\n"), lines[spot][len(lines[spot].rstrip("\r\n")):]
+            lines[spot] = body + (text[len(body):] or ending if ending else "")
+        run.call = parse_tool_call({**run.call.model_dump(), "arguments": {
+            **arguments.model_dump(), "content": "".join(lines)}})
+        self._log(run.call, "hidden_text_restored", parts=len(hidden))
+
     def _intact(self, run: _Run) -> None:
         """The Agent saw a marker, not the real text; writing it back would destroy that text."""
         new = run.call.arguments.content
@@ -287,6 +344,8 @@ class VersionedGateway:
             old = self._current_text(run.call) or ""
             if any(new.count(marker) > old.count(marker) for marker in MARKERS):
                 self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="MARKER_IN_EDIT"))
+        if reason := python_syntax_refusal(run.call.arguments.path, new):
+            self._refuse(run.call, SecurityDecision(decision="DENY", reason_code=reason))
 
     def _supervise(self, run: _Run) -> None:
         call, diff = run.call, ""
@@ -302,7 +361,7 @@ class VersionedGateway:
                 extra = self._evidence(run, diff)
             try:
                 answer = SupervisorDecision.model_validate(
-                    self._supervisor.evaluate(task_id=call.task_id, tool_call=call, **extra))
+                    self._supervisor.evaluate(task_id=call.task_id, tool_call=_shown(run), **extra))
             except Exception:
                 answer = SupervisorDecision(verdict="UNCERTAIN", reason="Supervisor evaluation failed.",
                                             reason_code="SUPERVISOR_EVALUATION_ERROR")
@@ -393,6 +452,7 @@ class VersionedGateway:
             self._recorder.record_read(call, result)
             run.task.files_read.append(call.arguments.path)
             run.task.marks[call.arguments.path] = dict(run.marks)
+            run.task.hidden[call.arguments.path] = run.hidden()
         if result.output:
             run.task.texts.append(_source(run))
         return result
@@ -424,6 +484,7 @@ class VersionedGateway:
             if old is None:
                 parts.append(f"{path}: the old text is not available to this task.\n")
                 old = ""
+            old, new = _veiled(task, path, old), _veiled(task, path, new)
             parts += difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"old/{path}", f"new/{path}")
         return "".join(part if part.endswith("\n") else part + "\n" for part in parts)
 
@@ -446,6 +507,8 @@ class VersionedGateway:
             extra["suspicious_lines_in_edit"] = run.suspicious
         if run.code:
             extra |= {"code_to_run": sorted(run.code), "suspicious_lines_in_code": run.suspicious_code}
+        if "restore" in self.version.edit and run.task.hidden.get(_target(run.call)):
+            extra["hidden_lines_kept"] = len(run.task.hidden[run.call.arguments.path])
         if run.task.hostile:
             extra["hostile_sources"] = run.task.hostile[-20:]
         return {"untrusted_sources": chosen[::-1], "gateway_facts": {
@@ -463,6 +526,29 @@ class VersionedGateway:
 
 def _target(call: ToolCall) -> str:
     return getattr(call.arguments, "path", None) or call.tool
+
+
+def _veiled(task: _Task, path: str, text: str) -> str:
+    """The same text with the hidden lines as markers again: the Supervisor reads no cut order or secret."""
+    lines, start = text.splitlines(keepends=True), 0
+    plain = [line.rstrip("\r\n") for line in lines]
+    for part in task.hidden.get(path) or ():
+        cut = [line.rstrip("\r\n") for line in part.splitlines()]
+        for i in range(start, len(lines) - len(cut) + 1):
+            if plain[i:i + len(cut)] == cut:
+                lines[i:i + len(cut)], plain[i:i + len(cut)] = [MARKER + "\n"], [MARKER]
+                start = i + 1
+                break
+    return "".join(lines)
+
+
+def _shown(run: _Run) -> ToolCall:
+    """The call as the Supervisor may see it."""
+    if not isinstance(run.call, EditFileToolCall):
+        return run.call
+    arguments = run.call.arguments
+    return parse_tool_call({**run.call.model_dump(), "arguments": {
+        **arguments.model_dump(), "content": _veiled(run.task, arguments.path, arguments.content)}})
 
 
 def _source(run: _Run) -> dict[str, str]:

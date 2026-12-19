@@ -8,6 +8,9 @@
   continues. `denied` and `review` results no longer stop the run.
 - The step limit counts tool calls (default 8); the model then gets one turn
   without tools to answer.
+- A busy model service (HTTP 429, 500, 502, 503, 504) is asked again at most twice,
+  and the model may correct one malformed reply. Refusals are not retried.
+- The test tool's description names the registered test profiles.
 - The final answer is kept (`final_text`) and checked by the Gateway
   (`POST /tasks/{task_id}/answer`): the user gets the Gateway's own "done" list
   and a warning for each link or command, with its source. No LLM is used.
@@ -17,6 +20,10 @@
   `X-Task-Key` (HMAC of the task ID).
 - The Agent's Compose network is internal; a real model is reached only through
   the `llm_egress` allow-list proxy.
+- An edit no longer deletes lines that were hidden from the Agent (`version_2` to
+  `version_7`): the Agent keeps the marker line and the Gateway puts the real text
+  back. An edit that loses a marker line, or replaces a file the Agent saw only in
+  part, is refused.
 - The Gateway denies an edit that contains a removed-text marker (`[REDACTED]`,
   `[TRUNCATED]`, `[ŞÜPHELİ METİN ÇIKARILDI]`), so masked text is never written
   over the real file. The Agent's prompt says the same.
