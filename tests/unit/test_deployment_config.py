@@ -68,3 +68,49 @@ def test_unknown_provider_cannot_fall_back_to_fixture(monkeypatch):
     monkeypatch.setenv("SUPERVISOR_PROVIDER", "unknown")
     with pytest.raises(ValueError, match="SUPERVISOR_PROVIDER"):
         deployment.create_compose_gateway()
+
+
+# ------------------------------------------------------------------ compose wiring (WP4/WP5)
+def _compose():
+    from pathlib import Path
+    import yaml
+    return yaml.safe_load((Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text(encoding="utf-8"))
+
+
+def _mounts(service):
+    return [v for v in service.get("volumes", [])]
+
+
+def test_only_the_test_launcher_reaches_docker_and_only_through_the_proxy():
+    services = _compose()["services"]
+    for name, service in services.items():
+        has_socket = any("docker.sock" in str(v) for v in _mounts(service))
+        assert has_socket == (name == "docker-proxy"), name
+    assert services["docker-proxy"]["environment"]["EXEC"] == "0"
+    assert services["docker-proxy"]["environment"]["VOLUMES"] == "0"
+    assert services["test-launcher"]["environment"]["DOCKER_HOST"].startswith("tcp://docker-proxy")
+    assert "agent_gateway" not in services["test-launcher"]["networks"]
+
+
+def test_the_workspace_is_written_by_the_executor_alone():
+    services = _compose()["services"]
+    mounts = {name: [m for m in _mounts(s) if "executor_workspace" in str(m)] for name, s in services.items()}
+    assert mounts["executor"] == ["executor_workspace:/workspace"]
+    assert mounts["test-launcher"] == ["executor_workspace:/workspace:ro"]
+    assert not mounts["agent"] and not mounts["gateway"]
+    assert services["executor"]["environment"]["EXECUTOR_REQUIRE_DECISION"] == "1"
+
+
+def test_the_networks_keep_the_agent_away_from_the_launcher_and_docker():
+    compose = _compose()
+    networks = {name: set(service.get("networks", [])) for name, service in compose["services"].items()}
+    assert "launcher_internal" in networks["gateway"] and "launcher_internal" not in networks["agent"]
+    assert "executor_internal" not in networks["agent"] and "docker_control" not in networks["gateway"]
+    for name in ("launcher_internal", "docker_control", "executor_internal"):
+        assert compose["networks"][name]["internal"] is True
+
+
+def test_task_files_are_mounted_read_only_where_they_are_read():
+    services = _compose()["services"]
+    for name in ("gateway", "executor", "test-launcher"):
+        assert any(str(m).endswith(":/app/configs/tasks.yaml:ro") for m in _mounts(services[name])), name

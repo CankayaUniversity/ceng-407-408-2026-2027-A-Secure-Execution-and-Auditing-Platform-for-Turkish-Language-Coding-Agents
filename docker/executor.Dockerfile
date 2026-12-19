@@ -29,7 +29,8 @@ RUN useradd --uid 10002 --create-home \
 COPY src/ /app/src/
 COPY configs/test_profiles.yaml /app/configs/test_profiles.yaml
 COPY configs/casbin_model.conf configs/casbin_policy.csv configs/critical_files.yaml /app/configs/
-COPY demo/sample_project/README.md /workspace/README.md
+# A small sample project (src/login.py, tests/unit/test_login.py, README) for the edit and test lanes.
+COPY --chown=10002:10002 demo/sample_project/ /workspace/
 
 # Seed the demo volume with a synthetic credential for the redaction probe.
 RUN printf '\nAPI_KEY=compose-fixture-canary-7f29d4\n' >> /workspace/README.md

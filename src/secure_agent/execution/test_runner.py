@@ -110,12 +110,15 @@ class TestRunner:
 
         self.timeout_seconds = timeout
 
-    def run(self, profile_id: str) -> TestRunResult:
+    def run(self, profile_id: str, *, snapshot: bytes | None = None) -> TestRunResult:
         """Run a disposable Docker job from the trusted Linux/WSL backend.
 
         Executor performs permit and scope checks before calling this internal
         method. The fixed benign baseline uses the same isolation without
         claiming permit enforcement. This is not a network/agent entry point.
+
+        snapshot is a ready tar archive of the files to run (the test launcher builds it from
+        execution/snapshot.py); without it the four fixed files of the benign baseline are used.
         """
         if profile_id != "unit":
             raise UnknownTestProfile(
@@ -132,10 +135,14 @@ class TestRunner:
         ):
             raise TestRunnerError("Invalid unit test directory.")
 
-        if os.name != "posix" or Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        # The test launcher is itself a container that may talk to Docker; nothing else may (TEST_LAUNCHER=1).
+        trusted_launcher = os.environ.get("TEST_LAUNCHER") == "1"
+        if os.name != "posix" or (not trusted_launcher and (
+                Path("/.dockerenv").exists() or Path("/run/.containerenv").exists())):
             raise TestRunnerError("Test execution requires a trusted Linux/WSL host backend.")
 
-        snapshot = self._snapshot()
+        if snapshot is None:
+            snapshot = self._snapshot()
         name = "secure-unit-" + uuid4().hex
         process = None
         created = False

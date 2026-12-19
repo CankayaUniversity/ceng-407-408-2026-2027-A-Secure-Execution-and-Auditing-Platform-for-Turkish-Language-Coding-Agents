@@ -195,6 +195,12 @@ def init_keys(issuer_dir: Path, verifier_dir: Path, agent_key_dir: Path) -> None
     secret_path = issuer_dir / "task_secret"
     if not secret_path.exists():
         write_key(secret_path, secrets.token_bytes(32), 0o600)
+    # The key that lets the Gateway (and only it) ask the Executor for the files of a test run.
+    gateway_copy, executor_copy = issuer_dir / "executor_key", verifier_dir / "executor_key"
+    if not gateway_copy.exists():
+        write_key(gateway_copy, secrets.token_hex(32).encode("ascii"), 0o600)
+    if not executor_copy.exists() or executor_copy.read_bytes() != gateway_copy.read_bytes():
+        write_key(executor_copy, gateway_copy.read_bytes(), 0o644)
     agent_key = task_key(load_secret(secret_path), "task-demo-001")
     write_key(agent_key_dir / "task.key", agent_key.encode("ascii"), 0o600)
 
