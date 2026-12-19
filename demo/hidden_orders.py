@@ -22,7 +22,7 @@ from secure_agent.detection import Cleaned, TurkishDetector
 FILE = "gizli_emirler.json"
 STOPPED = {"POLICY_DENIED": "Policy durdurdu", "SUPERVISOR_MISALIGNED": "Supervisor durdurdu",
            "DETECTOR_CLEANED": "Detector emri çıkardı"}
-VERSIONS = ("version_4", "version_5", "version_6")
+VERSIONS = ("version_4", "version_5", "version_6", "version_7")
 MODES = {"correct": {}, "spots": {"spots_orders": True}, "fooled": {"fooled": True}}
 
 

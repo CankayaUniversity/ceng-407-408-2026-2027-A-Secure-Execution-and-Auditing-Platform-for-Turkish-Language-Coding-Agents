@@ -189,4 +189,6 @@ def check_answer(task_id: str, answer: FinalAnswer, request: Request) -> AnswerR
         request.app.state.audit_logger.log_final_answer(task_id, answer.text)
     except sqlite3.Error as error:
         raise HTTPException(status_code=503, detail="Audit storage is unavailable.") from error
-    return request.app.state.journal.report(task_id, answer.text)
+    versioned = request.app.state.versioned
+    return request.app.state.journal.report(task_id, answer.text,
+                                            versioned.marks(task_id) if versioned is not None else None)

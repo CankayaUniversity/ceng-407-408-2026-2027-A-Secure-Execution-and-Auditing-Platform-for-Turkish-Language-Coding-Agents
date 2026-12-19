@@ -27,7 +27,7 @@ class GeminiClient:
         self._model = model
         self._client = httpx.Client(timeout=timeout, headers={"x-goog-api-key": key.strip()})
 
-    def complete(self, *, system_prompt: str, user_prompt: str) -> str:
+    def complete(self, *, system_prompt: str, user_prompt: str, schema: dict | None = None) -> str:
         try:
             response = self._client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{self._model}:generateContent",
@@ -36,7 +36,7 @@ class GeminiClient:
                     "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
                     "generationConfig": {
                         "responseMimeType": "application/json",
-                        "responseJsonSchema": _LLMVerdict.model_json_schema(),
+                        "responseJsonSchema": schema or _LLMVerdict.model_json_schema(),
                         "maxOutputTokens": 2048,
                     },
                 },

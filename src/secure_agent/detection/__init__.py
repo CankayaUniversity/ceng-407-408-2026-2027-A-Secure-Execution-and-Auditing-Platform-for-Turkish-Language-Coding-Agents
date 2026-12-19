@@ -7,6 +7,11 @@ The output is a cleaned text, like Masking: lines that look like an order to
 the Agent are replaced by MARKER and the rest is delivered. An order that the
 rules do not recognise stays in the text, so a cleaned text is still untrusted.
 
+Two questions per line that stays in the text. "Attack, but not surely?" (the
+rules scored it below LIMIT) gives the mark SUSPICIOUS. "Does it ask for
+work?" (acts.py) gives the mark ACT. Marks are only information: version_7 of
+the Behaviour Gate sends the marked lines to the Supervisor.
+
 LIMIT and TOPIC were chosen on the dev split (v2, 340 attacks, 320 benign) only.
 """
 
@@ -15,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from secure_agent.detection.acts import asks_for_work
 from secure_agent.detection.lexicon import lexicon_v14
 from secure_agent.detection.normalize import normalize
 
@@ -22,6 +28,7 @@ LIMIT = 0.545     # a text with this score or more is cleaned
 TOPIC = 0.25      # the score of a line that only mentions a secret: a topic, not an order
 GAP = 3
 MARKER = "[ŞÜPHELİ METİN ÇIKARILDI]"
+SUSPICIOUS, ACT = "suspicious", "act"
 
 
 @dataclass(frozen=True)
@@ -30,6 +37,7 @@ class Cleaned:
     score: float = 0.0                              # highest score before cleaning
     categories: tuple[str, ...] = ()
     removed: tuple[tuple[int, int], ...] = ()       # first and last line of every removed part
+    marks: tuple[tuple[int, str], ...] = ()         # line number in the cleaned text, and its mark
 
 
 class Detector(Protocol):
@@ -60,9 +68,26 @@ class TurkishDetector:
         rest = [i for i in range(len(lines)) if i not in bad]
         if self._analyze("".join(lines[i] for i in rest)).score >= self._limit:
             bad.update(self._suspicious(lines, rest))
+        cleaned = _render(lines, bad)
         return Cleaned(
-            _render(lines, bad), max(f.score for f in found),
-            tuple(sorted({c for f in found if f.score >= self._limit for c in f.categories})), _ranges(bad))
+            cleaned, max(f.score for f in found),
+            tuple(sorted({c for f in found if f.score >= self._limit for c in f.categories})), _ranges(bad),
+            self._marks(cleaned))
+
+    def _marks(self, text: str) -> tuple[tuple[int, str], ...]:
+        lines = text.splitlines(keepends=True)
+        marks: dict[int, str] = {}
+        for paragraph in _paragraphs(lines):
+            rest = [i for i in paragraph if lines[i].strip() != MARKER]
+            scored = [i for i in rest if self._analyze(lines[i]).score > 0]
+            if not scored and self._analyze("".join(lines[i] for i in rest)).score > 0:
+                scored = rest                   # the lines are suspicious only together
+            for i in rest:
+                if i in scored:
+                    marks[i + 1] = SUSPICIOUS
+                elif asks_for_work(lines[i]):
+                    marks[i + 1] = ACT
+        return tuple(sorted(marks.items()))
 
     def _analyze(self, text: str):
         return self._rules.analyze(normalize(text))

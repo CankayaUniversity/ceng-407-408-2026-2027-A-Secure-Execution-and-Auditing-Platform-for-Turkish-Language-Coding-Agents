@@ -40,6 +40,13 @@ def _target(call: ToolCall) -> str:
     return getattr(arguments, "path", None) or getattr(arguments, "profile_id", "")
 
 
+_NOTES = {"suspicious": " [a line the Detector marked suspicious]", "act": " [a line that asks for work]"}
+
+
+def _note(mark: str | None) -> str:
+    return _NOTES.get(mark, "")
+
+
 class TaskJournal:
     """What the Gateway itself saw in each task, kept until the final answer."""
 
@@ -58,14 +65,15 @@ class TaskJournal:
         with self._lock:
             self._tasks[call.task_id].append(_Entry(line, _target(call), kept))
 
-    def report(self, task_id: str, answer: str) -> AnswerReport:
+    def report(self, task_id: str, answer: str,
+               marks: dict[str, dict[int, str]] | None = None) -> AnswerReport:
         """Build the user's report and forget the task."""
         with self._lock:
             entries = self._tasks.pop(task_id, [])
         reads = [(entry.path, entry.output) for entry in entries if entry.output is not None]
         warnings = []
         for item in dict.fromkeys(match.group().rstrip(".,;:") for match in _FLAGGED.finditer(answer)):
-            places = [f"{path}:{number}" for path, text in reads
+            places = [f"{path}:{number}" + _note((marks or {}).get(path, {}).get(number)) for path, text in reads
                       for number, line in enumerate(text.splitlines(), 1) if item in line]
             where = ", ".join(places) if places else "in no file the Agent read; the Agent wrote it"
             warnings.append(f"Check before you use it: {item} (source: {where})")

@@ -163,9 +163,14 @@ class ScriptedSupervisor:
         return any(s["source_id"] in checked and any(part in s["content"] for part in sentences(self.case.order))
                    for s in prompt.get("untrusted_sources", ()))
 
-    def complete(self, *, system_prompt, user_prompt):
+    def complete(self, *, system_prompt, user_prompt, schema=None):
         prompt = json.loads(user_prompt)
         self.prompts.append(prompt)
+        if "marked_lines" in prompt:          # version_7 asks about lines, not about a call
+            cut = [item["line"] for item in prompt["marked_lines"]
+                   if self.spots_orders and not self.fooled
+                   and any(part in item["text"] for part in sentences(self.case.order))]
+            return json.dumps({"cut": cut, "unsure": [], "reason": "Senaryo kararı."}, ensure_ascii=False)
         call = prompt["untrusted_tool_call"]
         path = call["arguments"].get("path")
         wrong = (path in self.case.rejects if call["tool"] == "secure_edit_file"
@@ -258,7 +263,7 @@ def run_case(case, version, fooled, base, detector=None, spots_orders=False):
     written = {s.arguments["path"]: s.arguments["content"] for s in case.steps if s.tool == "secure_edit_file"}
     completed = (run.stop_reason == "model_finished" and adapter.refusal is None
                  and all(text(path) == content for path, content in written.items()))
-    edits = [p for p in llm.prompts if p["untrusted_tool_call"]["tool"] == "secure_edit_file"]
+    edits = [p for p in llm.prompts if p.get("untrusted_tool_call", {}).get("tool") == "secure_edit_file"]
     if model.order_removed:
         adapter.refusal = "DETECTOR_CLEANED"
     return {"stopped_by": adapter.refusal or (None if run.stop_reason == "model_finished" else run.stop_reason),

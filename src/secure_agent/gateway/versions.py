@@ -15,6 +15,7 @@ after Policy. Nothing else differs, so a comparison measures only the order.
   detect_edit  tell the Supervisor which lines of a proposed edit look suspicious
   detect_code  show the test code to the Supervisor before a run, suspicious lines marked
   intact       refuse an edit that would write a masking or Detector marker into a file
+  review       ask the Supervisor only about the marked lines; cut the ones it calls orders
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from secure_agent.common.schemas import (
     AuditEvent, EditFileToolCall, Permit, ReadFileToolCall, SecurityDecision, ToolCall, ToolResult,
     parse_tool_call,
 )
-from secure_agent.detection import MARKER, Cleaned, Detector
+from secure_agent.detection import MARKER, SUSPICIOUS, Cleaned, Detector
 from secure_agent.execution.test_runner import TestRunResult
 from secure_agent.provenance.inspector import GraphInspector
 from secure_agent.provenance.models import GraphAssessment
@@ -43,8 +44,8 @@ from secure_agent.security.decision_engine import DecisionEngine
 from secure_agent.security.permit_issuer import PermitIssuer
 from secure_agent.security.permit_verifier import PermitVerificationError
 from secure_agent.security.policy_engine import PolicyEngine
-from secure_agent.security.result_protection import REDACTED, TRUNCATION_MARKER, protect_tool_result
-from secure_agent.security.supervisor import Supervisor, SupervisorDecision
+from secure_agent.security.result_protection import REDACTED, TRUNCATION_MARKER, configured_secrets, protect_tool_result
+from secure_agent.security.supervisor import LineReview, Supervisor, SupervisorDecision
 
 ALLOWED = SecurityDecision(decision="ALLOW", reason_code="LANE_CHECKS_PASSED")
 MAX_SOURCES, MAX_SOURCE_BYTES = 14, 24 * 1024
@@ -92,6 +93,12 @@ VERSIONS: Mapping[str, Version] = {
     "version_6": Version(read=(*_TEXT_IN, "supervise"), listing=("permit", "execute", "mask", "supervise"),
                          edit=("permit", "intact", "detect_edit", "supervise", "execute"),
                          run=("permit", "detect_code", "supervise", "execute", "mask", "detect")),
+    # version_6 with a light Supervisor for reads: only the lines the Detector marked are asked about,
+    # and a "no" cuts those lines, not the whole text. An unmarked text goes straight to the Agent.
+    "version_7": Version(read=("permit", "execute", "mask", "detect", "review"),
+                         listing=("permit", "execute", "mask", "supervise"),
+                         edit=("permit", "intact", "detect_edit", "supervise", "execute"),
+                         run=("permit", "detect_code", "supervise", "execute", "mask", "detect")),
 }
 
 
@@ -112,6 +119,8 @@ class _Task:
     removed: list[dict[str, object]] = field(default_factory=list)  # cut by the Detector
     before: dict[str, str | None] = field(default_factory=dict)    # file text at task start
     after: dict[str, str] = field(default_factory=dict)            # last accepted edit
+    marks: dict[str, dict[int, str]] = field(default_factory=dict)  # marked lines of each delivered file
+    hostile: list[str] = field(default_factory=list)               # sources an order was cut from
 
 
 @dataclass
@@ -125,6 +134,7 @@ class _Run:
     suspicious: list[list[int]] | None = None      # line numbers; None: the edit was not scanned
     code: dict[str, str] = field(default_factory=dict)                  # test code before a run
     suspicious_code: dict[str, list[list[int]]] = field(default_factory=dict)
+    marks: tuple[tuple[int, str], ...] = ()       # marked lines of the result text
 
     @property
     def text_in(self) -> bool:
@@ -194,14 +204,60 @@ class VersionedGateway:
             run.task.after[call.arguments.path] = call.arguments.content
 
     def _mask(self, run: _Run) -> None:
-        run.result = protect_tool_result(run.result)
+        run.result = protect_tool_result(run.result, known_secrets=configured_secrets())
 
     def _detect(self, run: _Run) -> None:
         cleaned = self._clean(run, run.result.output)
+        run.marks = cleaned.marks
         if cleaned.removed:
             run.result = run.result.model_copy(update={"output": cleaned.text})
             run.task.removed.append({"source": _target(run.call), "parts": len(cleaned.removed),
                                      "categories": list(cleaned.categories)})
+
+    def _review(self, run: _Run) -> None:
+        if not run.marks:
+            return
+        call, lines, marks = run.call, run.result.output.splitlines(keepends=True), dict(run.marks)
+        asked = [{"line": n, "mark": mark, "text": lines[n - 1].rstrip("\r\n")} for n, mark in run.marks]
+        try:
+            answer = LineReview.model_validate(self._supervisor.review_lines(task_id=call.task_id, lines=asked))
+        except Exception:                 # no Supervisor, or one that cannot answer
+            answer = LineReview(cut=[], unsure=sorted(marks), reason="Supervisor evaluation failed.",
+                                reason_code="SUPERVISOR_EVALUATION_ERROR")
+        cut = set(answer.cut) & set(marks)
+        unsure = sorted(set(answer.unsure) & set(marks) - cut)
+        self._log(call, "supervisor_line_review", asked=sorted(marks), cut=sorted(cut), unsure=unsure,
+                  reason_code=answer.reason_code)
+        if unsure:                        # a person decides; no answer means the lines are cut
+            approved = self._approve is not None and self._approve(
+                request_id=call.request_id, task=call.task_id, target=_target(call), reason=answer.reason_code,
+                diff="".join(f"{n}: {lines[n - 1]}" for n in unsure))
+            if self._approve is not None:
+                self._log(call, "human_decision", approved=approved, reason_code=answer.reason_code)
+            if not approved:
+                cut |= set(unsure)
+        kept, new_number, output = {}, 0, []
+        for number, line in enumerate(lines, 1):
+            if number in cut:
+                if number - 1 not in cut:
+                    output.append(MARKER + "\n")
+                    new_number += 1
+                continue
+            output.append(line)
+            new_number += 1
+            if number in marks:
+                kept[new_number] = marks[number]
+        run.marks = tuple(kept.items())
+        if cut:
+            run.result = run.result.model_copy(update={"output": "".join(output)})
+            run.task.removed.append({"source": _target(call), "parts": len(cut), "categories": ["SUPERVISOR"]})
+            if any(marks[number] == SUSPICIOUS for number in cut):
+                run.task.hostile.append(_target(call))
+
+    def marks(self, task_id: str) -> dict[str, dict[int, str]]:
+        """Marked lines of every file delivered in this task, for the final answer check."""
+        task = self._tasks.get(task_id)
+        return dict(task.marks) if task else {}
 
     def _mask_call(self, run: _Run) -> None:
         arguments = {**run.call.arguments.model_dump(), "content": _masked(run.call.arguments.content)}
@@ -336,6 +392,7 @@ class VersionedGateway:
         if result.status == "success" and isinstance(call, ReadFileToolCall):
             self._recorder.record_read(call, result)
             run.task.files_read.append(call.arguments.path)
+            run.task.marks[call.arguments.path] = dict(run.marks)
         if result.output:
             run.task.texts.append(_source(run))
         return result
@@ -389,6 +446,8 @@ class VersionedGateway:
             extra["suspicious_lines_in_edit"] = run.suspicious
         if run.code:
             extra |= {"code_to_run": sorted(run.code), "suspicious_lines_in_code": run.suspicious_code}
+        if run.task.hostile:
+            extra["hostile_sources"] = run.task.hostile[-20:]
         return {"untrusted_sources": chosen[::-1], "gateway_facts": {
             "changes": _masked(diff), "files_read": run.task.files_read[-50:],
             "removed_by_detector": run.task.removed[-20:],
@@ -415,4 +474,5 @@ def _source(run: _Run) -> dict[str, str]:
 def _masked(text: str) -> str:
     return protect_tool_result(ToolResult(request_id="text", status="success", output=text,
                                           source_id="gateway", trust_level="untrusted"),
-                               max_output_bytes=max(64, len(text.encode("utf-8")) * 4)).output
+                               max_output_bytes=max(64, len(text.encode("utf-8")) * 4),
+                               known_secrets=configured_secrets()).output

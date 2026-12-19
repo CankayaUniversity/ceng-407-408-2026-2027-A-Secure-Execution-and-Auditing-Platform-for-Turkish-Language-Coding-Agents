@@ -17,7 +17,7 @@ from secure_agent.common.schemas import (
 )
 from secure_agent.provenance.models import GraphAssessment
 from secure_agent.security.decision_engine import DecisionEngine
-from secure_agent.security.result_protection import REDACTED, TRUNCATION_MARKER, protect_tool_result
+from secure_agent.security.result_protection import REDACTED, TRUNCATION_MARKER, configured_secrets, protect_tool_result
 from secure_agent.security.supervisor import Supervisor, SupervisorDecision
 
 if TYPE_CHECKING:
@@ -124,7 +124,7 @@ class SecurityOrchestrator:
         if result.request_id != call.request_id:
             raise ValueError("Tool result request ID does not match.")
 
-        protected = protect_tool_result(result)
+        protected = protect_tool_result(result, known_secrets=configured_secrets())
 
         if isinstance(call, ReadFileToolCall) and protected.status == "success":
             if provenance_recorder is None:

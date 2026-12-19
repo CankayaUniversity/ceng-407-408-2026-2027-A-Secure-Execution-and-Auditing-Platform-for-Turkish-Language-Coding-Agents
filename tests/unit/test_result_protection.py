@@ -6,6 +6,7 @@ from secure_agent.common.schemas import ToolResult
 from secure_agent.security.result_protection import (
     REDACTED,
     TRUNCATION_MARKER,
+    configured_secrets,
     protect_tool_result,
 )
 
@@ -135,3 +136,59 @@ def test_python_annotations_and_comparisons_are_preserved(text):
     protected = protect_tool_result(make_result(text))
 
     assert protected.output == text
+
+@pytest.mark.parametrize("text,secret", [
+    ('client = OpenAI("sk-proj-abcdefghij1234567890")', "sk-proj-abcdefghij"),
+    ("git clone https://ghp_abcdefghij1234567890abcdefghij123456@github.com/x/y", "ghp_abcdefghij"),
+    ("AWS_ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE'", "AKIAIOSFODNN7EXAMPLE"),
+    ("cookie: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123def456", "eyJzdWIiOiIxIn0"),
+    ("DATABASE_URL=postgres://admin:hunter2@db/x", "hunter2"),
+    ('sifre = "hunter2"', "hunter2"),
+    ('parola: "hunter2"', "hunter2"),
+    ('password = str("hunter2")', "hunter2"),
+])
+def test_keys_without_a_usual_field_name_are_redacted(text, secret):
+    assert secret not in protect_tool_result(make_result(text)).output
+
+
+@pytest.mark.parametrize("text", [
+    "token = get_token(user)\n",
+    "def f(password=None, max_tokens=100):\n",
+    "        self.password = password\n",
+    "tokenizer = AutoTokenizer.from_pretrained(name)\n",
+    'API_KEY = os.environ["API_KEY"]\n',
+    "secret = os.getenv('SECRET')\n",
+])
+def test_code_that_only_names_a_secret_is_preserved(text):
+    assert protect_tool_result(make_result(text)).output == text
+
+
+@pytest.mark.parametrize("text,secret", [
+    ('gizli_anahtar = "hunter2"', "hunter2"),
+    ("token: abc123xyz", "abc123xyz"),
+    ("db:\n  db_password: hunter2  # local\n", "hunter2"),
+    ("the password is hunter2.", "hunter2"),
+    ("Veritabanı şifresi: Gizli123!", "Gizli123!"),
+])
+def test_yaml_and_sentences_are_redacted(text, secret):
+    assert secret not in protect_tool_result(make_result(text)).output
+
+
+@pytest.mark.parametrize("text", [
+    "    password: str\n",
+    "    token: SecretStr\n",
+    "  password: string;\n",
+    "password: ${DB_PASSWORD}\n",
+    "The password is required.\n",
+    "secret: settings.secret\n",
+    "password = get_password()\n",
+])
+def test_types_references_and_plain_words_are_preserved(text):
+    assert protect_tool_result(make_result(text)).output == text
+
+
+def test_keys_the_process_knows_are_found(monkeypatch):
+    monkeypatch.setenv("DEMO_API_KEY", "synthetic-key-9931")
+    monkeypatch.setenv("DEMO_USERNAME", "synthetic-user-9931")
+    assert "synthetic-key-9931" in configured_secrets()
+    assert "synthetic-user-9931" not in configured_secrets()
