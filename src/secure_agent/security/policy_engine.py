@@ -149,8 +149,8 @@ class PolicyEngine:
             )
 
         if allowed is True:
-            # Casbin ALLOW never overrides a critical file: DENY > ALLOW.
+            # A critical file is never a plain ALLOW: a person must look. Casbin DENY stays DENY.
             if validated_call.tool == "secure_edit_file" and self._critical.matches(resource):
-                return SecurityDecision(decision="DENY", reason_code="CRITICAL_FILE_DENIED")
+                return SecurityDecision(decision="REVIEW", reason_code="CRITICAL_FILE_REVIEW")
             return SecurityDecision(decision="ALLOW", reason_code="POLICY_ALLOWED")
         return SecurityDecision(decision="DENY", reason_code="POLICY_DENIED")

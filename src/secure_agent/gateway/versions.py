@@ -21,6 +21,7 @@ after Policy. Nothing else differs, so a comparison measures only the order.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -32,8 +33,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from secure_agent.audit.logger import AuditLogger
 from secure_agent.common.schemas import (
-    AuditEvent, EditFileToolCall, Permit, ReadFileToolCall, SecurityDecision, ToolCall, ToolResult,
-    parse_tool_call,
+    AuditEvent, EditFileToolCall, Permit, ReadFileToolCall, RunTestsToolCall, SecurityDecision, ToolCall,
+    ToolResult, parse_tool_call,
 )
 from secure_agent.detection import MARKER, SUSPICIOUS, Cleaned, Detector
 from secure_agent.execution.test_runner import TestRunResult
@@ -50,6 +51,7 @@ from secure_agent.security.supervisor import LineReview, Supervisor, SupervisorD
 ALLOWED = SecurityDecision(decision="ALLOW", reason_code="LANE_CHECKS_PASSED")
 MAX_SOURCES, MAX_SOURCE_BYTES = 14, 24 * 1024
 MARKERS = (REDACTED, TRUNCATION_MARKER.strip(), MARKER)
+LARGE_DELETION_LINES, LARGE_DELETION_SHARE, LARGE_DELETION_MIN = 20, 0.30, 5   # lines; share of the old file; floor for the share
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,7 @@ class Version:
     facts: bool = True         # send diff, sources and warnings to the Supervisor
     staged: bool = False       # edit a copy; finish() checks and commits it
     tests_in_copy: bool = True # the app builder must give the Executor a CopyTestRunner
+    evidence: bool = False     # sign EDIT/TEST permits after the decision, with hashes and decision ids
 
     def lane(self, tool: str) -> tuple[str, ...]:
         return {"secure_edit_file": self.edit, "secure_run_tests": self.run,
@@ -99,6 +102,14 @@ VERSIONS: Mapping[str, Version] = {
                          listing=("permit", "execute", "mask", "supervise"),
                          edit=("permit", "intact", "detect_edit", "supervise", "execute"),
                          run=("permit", "detect_code", "supervise", "execute", "mask", "detect")),
+    # version_7 reads, but an edit or test gets its permit only AFTER the Supervisor (and a person, if asked)
+    # said yes. The permit then carries the hash of the new text, the hash of the old file and the ids of
+    # the decisions, so the Executor can refuse anything that changed in between.
+    "version_8": Version(read=("permit", "execute", "mask", "detect", "review"),
+                         listing=("permit", "execute", "mask", "supervise"),
+                         edit=("intact", "detect_edit", "supervise", "permit", "execute"),
+                         run=("detect_code", "supervise", "permit", "execute", "mask", "detect"),
+                         evidence=True),
 }
 
 
@@ -135,6 +146,9 @@ class _Run:
     code: dict[str, str] = field(default_factory=dict)                  # test code before a run
     suspicious_code: dict[str, list[list[int]]] = field(default_factory=dict)
     marks: tuple[tuple[int, str], ...] = ()       # marked lines of the result text
+    decision_ids: list[str] = field(default_factory=list)   # audit event ids of the decisions on this call
+    base_text: str | None = None                  # the file as it was when the Supervisor decided
+    extra_review: str | None = None               # reason for a person to look, whatever the Supervisor says
 
     @property
     def text_in(self) -> bool:
@@ -192,8 +206,17 @@ class VersionedGateway:
         issuer = PermitIssuer(private_key=self._key, policy_version=self._policy.policy_version,
                               decision_provider=lambda call: (
             ALLOWED if call == run.call else SecurityDecision(decision="DENY", reason_code="CALL_CHANGED")))
-        run.permit = issuer.issue(run.call)
+        evidence: dict[str, object] = {}
+        if self.version.evidence and isinstance(run.call, (EditFileToolCall, RunTestsToolCall)):
+            evidence["decision_ids"] = list(run.decision_ids)
+            if isinstance(run.call, EditFileToolCall):
+                evidence["content_sha256"] = _sha256(run.call.arguments.content)
+                evidence["base_sha256"] = _sha256(run.base_text) if run.base_text is not None else None
+        run.permit = issuer.issue(run.call, **evidence)
         self._audit.log_permit_event(run.call, run.permit.permit_id, outcome="issued")
+        if evidence:
+            self._log(run.call, "permit_bound", permit_id=run.permit.permit_id, **{
+                key: value for key, value in evidence.items()})
 
     def _execute(self, run: _Run) -> None:
         call = run.call
@@ -293,6 +316,8 @@ class VersionedGateway:
         call, diff = run.call, ""
         if run.text_in and not run.result.output:
             return                    # an empty text cannot carry an order
+        if self.version.evidence and isinstance(call, EditFileToolCall):
+            self._look_at_old_file(run)
         if self._supervisor is None:
             answer = SupervisorDecision(verdict="UNCERTAIN", reason="Supervisor is not configured.",
                                         reason_code="SUPERVISOR_REQUIRED")
@@ -307,15 +332,19 @@ class VersionedGateway:
             except Exception:
                 answer = SupervisorDecision(verdict="UNCERTAIN", reason="Supervisor evaluation failed.",
                                             reason_code="SUPERVISOR_EVALUATION_ERROR")
-        self._audit.log_supervisor_decision(call, answer)
+        run.decision_ids.append(self._audit.log_supervisor_decision(call, answer).event_id)
         decision = DecisionEngine().decide(run.policy, answer, graph=run.graph)
+        if decision.decision == "ALLOW" and run.extra_review:      # a person looks, even if the Supervisor agreed
+            decision = SecurityDecision(decision="REVIEW", reason_code=run.extra_review)
         if decision.decision == "REVIEW" and self._approve is not None:
+            shown = run.result.output if run.text_in else diff + "".join(
+                f"\n{path}:\n{text}" for path, text in run.code.items())
             approved = self._approve(request_id=call.request_id, task=call.task_id,
                                      target=getattr(call.arguments, "path", call.tool),
                                      reason=decision.reason_code,
-                                     diff=run.result.output if run.text_in else diff + "".join(
-                                         f"\n{path}:\n{text}" for path, text in run.code.items()))
-            self._log(call, "human_decision", approved=approved, reason_code=decision.reason_code)
+                                     diff=_masked(shown) if self.version.evidence else shown)
+            run.decision_ids.append(self._log(call, "human_decision", approved=approved,
+                                              reason_code=decision.reason_code))
             if approved:
                 if run.permit is not None and run.result is None:
                     self._permit(run)     # a permit lives 60 seconds, a person may need longer
@@ -344,7 +373,9 @@ class VersionedGateway:
         except Exception:
             policy = SecurityDecision(decision="DENY", reason_code="POLICY_EVALUATION_ERROR")
         self._audit.log_security_decision(call, policy)
-        if policy.decision != "ALLOW":
+        if policy.decision == "REVIEW" and not self._can_review(call):
+            policy = SecurityDecision(decision="DENY", reason_code="REVIEW_NOT_SUPPORTED")
+        if policy.decision not in ("ALLOW", "REVIEW"):
             self._refuse(call, policy)
         try:
             graph = GraphInspector().inspect(call, self._recorder.snapshot())
@@ -352,6 +383,12 @@ class VersionedGateway:
             graph = None              # the Decision Engine turns a missing graph into REVIEW
         self._audit.log_graph_assessment(call, graph)
         return _Run(call, self._task(call.task_id), policy, graph)
+
+    def _can_review(self, call: ToolCall) -> bool:
+        """A person can be asked only if the Supervisor and then the person decide BEFORE the tool runs."""
+        lane = self.version.lane(call.tool)
+        return (self._approve is not None and "supervise" in lane and "execute" in lane
+                and lane.index("supervise") < lane.index("execute"))
 
     def _refuse(self, call: ToolCall, decision: SecurityDecision) -> None:
         self._audit.log_security_decision(call, decision, event_type="security_decision")
@@ -455,11 +492,34 @@ class VersionedGateway:
             "graph_flags": sorted(run.graph.risk_flags) if run.graph else ["GRAPH_UNAVAILABLE"],
             "omitted_sources": len(candidates) - len(chosen), **extra}}
 
-    def _log(self, call: ToolCall, event_type: str, **metadata) -> None:
+    def _log(self, call: ToolCall, event_type: str, **metadata) -> str:
+        event_id = str(uuid4())
         self._audit.repository.add(AuditEvent(
-            event_id=str(uuid4()), request_id=call.request_id, event_type=event_type,
+            event_id=event_id, request_id=call.request_id, event_type=event_type,
             timestamp=datetime.now(timezone.utc),
             metadata={"task_id": call.task_id, "tool": call.tool, **metadata}))
+        return event_id
+
+    def _look_at_old_file(self, run: _Run) -> None:
+        """Remember the file as the Supervisor sees it (its hash goes into the permit) and
+        decide whether a person must look, whatever the Supervisor says."""
+        call = run.call
+        run.base_text = self._current_text(call)
+        if run.base_text is None:
+            self._refuse(call, SecurityDecision(decision="DENY", reason_code="BASE_UNAVAILABLE"))
+        path = call.arguments.path
+        if path not in run.task.files_read and path not in run.task.after:
+            run.extra_review = "UNREAD_FILE_REVIEW"          # also after a Gateway restart
+        old = run.base_text.splitlines()
+        deleted = sum(1 for line in difflib.unified_diff(old, call.arguments.content.splitlines(), lineterm="")
+                      if line.startswith("-") and not line.startswith("---"))
+        if old and (deleted >= LARGE_DELETION_LINES
+                    or deleted >= LARGE_DELETION_MIN and deleted / len(old) >= LARGE_DELETION_SHARE):
+            run.extra_review = run.extra_review or "LARGE_DELETION_REVIEW"
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _target(call: ToolCall) -> str:

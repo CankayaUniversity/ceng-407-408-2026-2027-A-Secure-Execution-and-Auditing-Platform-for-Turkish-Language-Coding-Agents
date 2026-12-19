@@ -1,4 +1,4 @@
-"""Critical files: Casbin ALLOW never lets an edit through (D1: DENY).
+"""Critical files: Casbin ALLOW never lets an edit through without a person (REVIEW).
 
 Repository location: tests/unit/test_critical_files.py
 """
@@ -74,10 +74,10 @@ def _call(tool, path):
     return parse_tool_call({"request_id": "r", "task_id": "t", "tool": tool, "arguments": args})
 
 
-def test_edit_of_critical_file_is_denied_even_when_scope_grants_it(engine):
+def test_edit_of_critical_file_needs_review_even_when_scope_grants_it(engine):
     for path in ("requirements.txt", "tests/conftest.py"):
         decision = engine.evaluate(_call("secure_edit_file", path))
-        assert (decision.decision, decision.reason_code) == ("DENY", "CRITICAL_FILE_DENIED")
+        assert (decision.decision, decision.reason_code) == ("REVIEW", "CRITICAL_FILE_REVIEW")
 
 
 def test_edit_of_normal_file_still_allowed(engine):
