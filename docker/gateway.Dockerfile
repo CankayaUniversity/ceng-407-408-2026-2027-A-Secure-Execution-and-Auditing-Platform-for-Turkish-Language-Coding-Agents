@@ -25,7 +25,7 @@ RUN pip install --no-cache-dir \
 
 # Copy the application source and shared schemas.
 COPY src/ /app/src/
-COPY configs/casbin_model.conf configs/casbin_policy.csv /app/configs/
+COPY configs/casbin_model.conf configs/casbin_policy.csv configs/critical_files.yaml /app/configs/
 COPY scripts/run_demo.py /app/scripts/run_demo.py
 
 # Run the Gateway service as a non-root user.

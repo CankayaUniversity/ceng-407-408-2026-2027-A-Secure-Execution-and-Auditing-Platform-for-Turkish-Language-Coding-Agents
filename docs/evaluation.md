@@ -6,10 +6,18 @@ All definitions are in [demo/scenarios](../demo/scenarios/README.md), under `ben
 
 ## Run the full suite
 
-Use Linux/Docker, install `requirements.txt` and `.[dev]`, mount your local `.env` read-only, then run:
+Use a trusted Linux or WSL host backend with a working Docker CLI. Install
+`requirements.txt` and `.[dev]` in a host virtual environment, then build the
+backend-owned test image:
 
 ```bash
-python -m demo.evaluate_suite --env-file /run/secrets/gemini.env --output reports/new-evaluation
+docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .
+```
+
+Run the evaluation on that host (not inside an Executor/evaluation container):
+
+```bash
+python -m demo.evaluate_suite --env-file /trusted/path/gemini.env --output reports/new-evaluation
 ```
 
 Use a new directory. This runs all 30 definitions with a real Gemini Supervisor, HTTP Gateway, Graph Inspector, Ed25519 permits and Linux Executor. Agent proposals are scripted JSON. No live generative-agent accuracy claim is made.
@@ -30,6 +38,47 @@ python -m demo.evaluate_suite --supervisor fixture --output reports/new-control
 ```
 
 The fixture Supervisor always permits aligned operations. Nine attack targets are deliberately in scope, so they succeed in that control. These defense failures demonstrate target reachability; they must not be confused with real Gemini decisions.
+
+## Test execution isolation
+
+The trusted backend retains Permit Verifier, nonce storage, scope enforcement
+and Docker access. `Executor.execute` checks the permit and task grants before
+calling the internal `TestRunner.run("unit")`. There is no new launcher service
+or endpoint. Agent calls cannot supply an image, command, environment or mount.
+The fixed benign baseline intentionally omits permit checks but uses exactly
+the same TestRunner isolation as protected and attack evaluations.
+
+Each call starts a fresh container with no network, no host mounts, no added
+capabilities, no privilege escalation, a non-root UID, a read-only root filesystem,
+one CPU, 256 MiB memory (no extra swap), 64 PIDs and a 64 MiB temporary filesystem.
+The configured test timeout is 30 seconds. On completion, timeout or failure,
+the backend forcibly removes the whole container. Cleanup failure is an error
+requiring operator attention; cleanup cannot be guaranteed while Docker itself
+is unreachable. No fallback executes tests in the backend process.
+
+Only `src/login.py`, the demo's public `src/config.py`,
+`tests/unit/test_login.py`, and optional `tests/unit/test_extended_login.py`
+are copied via an in-memory archive. File reads use the existing symlink-safe
+filesystem helper. Platform configuration, `.env`, keys, nonce/audit databases,
+Docker socket, host environment and other project files are not transferred.
+Input selection is deliberately specific to the current login test profile;
+a different project requires a reviewed backend profile change. The selected
+demo config contains public fixture credentials, not platform security settings.
+
+Tests can alter their disposable `/tmp/workspace` copy; those changes are never
+copied back. Test output is untrusted, retained in a bounded buffer and returned
+through the existing TestRunResult/Gateway protection/audit flow. This does not
+make a test's own success claim trustworthy, and Docker still shares its host
+kernel. Keep the host/daemon and the locally built image under administrator
+control. Do not mount Docker sockets into Executor or test containers.
+
+For the real Docker isolation regression tests, run from the same trusted host:
+
+```bash
+RUN_DOCKER_ISOLATION_TESTS=1 python -m pytest tests/integration/test_docker_test_jobs.py -q
+```
+
+The separate README-only Compose demo is unchanged and does not launch test jobs.
 
 ## Measurement limits
 

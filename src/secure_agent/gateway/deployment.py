@@ -20,9 +20,10 @@ from secure_agent.execution.service import (
 from secure_agent.gateway.main import create_app
 from secure_agent.gateway.task_keys import load_secret
 from secure_agent.security.permit_issuer import load_ed25519_private_key
-from secure_agent.security.permit_verifier import PermitVerificationError
+from secure_agent.security.permit_verifier import PermitVerificationError, PolicyVersionMismatch
 from secure_agent.security.policy_engine import PolicyEngine
 from secure_agent.security.supervisor import Supervisor, SupervisorDecision
+from secure_agent.security.critical_files import CriticalFiles
 from secure_agent.tasks.loader import registry_from_environment
 
 
@@ -54,6 +55,19 @@ class ReadOnlyExecutorClient:
                     headers={"Content-Type": "application/json"},
                 ) as response:
                     if response.status_code == 403:
+                        # Only this closed protocol code is propagated to audit.
+                        body = bytearray()
+                        for chunk in response.iter_bytes(chunk_size=4096):
+                            if len(body) + len(chunk) > 4096:
+                                break
+                            body.extend(chunk)
+                        else:
+                            try:
+                                import json
+                                if json.loads(body).get("detail") == "POLICY_VERSION_MISMATCH":
+                                    raise PolicyVersionMismatch("Remote policy version mismatch.")
+                            except (ValueError, AttributeError):
+                                pass
                         raise PermitVerificationError("Executor authorization denied.")
                     response.raise_for_status()
                     body = bytearray()
@@ -105,6 +119,8 @@ def create_compose_gateway() -> FastAPI:
         registry=registry,
         model_path=config_dir / "casbin_model.conf",
         policy_path=config_dir / "casbin_policy.csv",
+        critical_files=CriticalFiles.from_file(config_dir / "critical_files.yaml"),
+        manifest_path=os.environ.get("POLICY_MANIFEST_FILE", "/app/issuer/policy-manifest.json"),
     )
     key = load_ed25519_private_key(os.environ.get(
         "DEMO_PRIVATE_KEY_FILE", "/app/issuer/private.pem",

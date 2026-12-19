@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from secure_agent.common.schemas import AnswerReport, FinalAnswer, ToolCall, ToolResult
 from secure_agent.gateway.task_keys import task_key
 from secure_agent.provenance.models import ExposureReceipt
+from secure_agent.security.policy_engine import PolicyConfigurationError
 
 
 router = APIRouter()
@@ -55,12 +56,16 @@ def _execute_tool(tool_call: ToolCall, request: Request) -> ToolResult:
     if request.app.state.versioned is not None:
         return _run_version(lambda: request.app.state.versioned.execute(tool_call))
     decision = None
+    policy_version = None
     try:
         logger = request.app.state.audit_logger
         logger.log_tool_call_received(tool_call)
         orchestrator = request.app.state.orchestrator
         if orchestrator is not None:
+            policy_version = orchestrator.policy.policy_version
             decision = orchestrator.evaluate(tool_call)
+    except PolicyConfigurationError as error:
+        raise HTTPException(status_code=503, detail="Policy activation is unavailable.") from error
     except sqlite3.Error as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -86,20 +91,27 @@ def _execute_tool(tool_call: ToolCall, request: Request) -> ToolResult:
     def authorize(candidate):
         if candidate != tool_call:
             raise PermitDeniedError("Permit must match the evaluated call.")
+        if orchestrator.policy.policy_version != policy_version:
+            raise PermitDeniedError("Policy changed after the security assessment.")
         return decision
 
     try:
         permit = PermitIssuer(private_key=request.app.state.demo_private_key,
+                              policy_version=policy_version,
                               decision_provider=authorize).issue(tool_call)
+    except PolicyConfigurationError as error:
+        raise HTTPException(status_code=503, detail="Policy activation is unavailable.") from error
     except (PermissionError, ValueError, TypeError) as error:
         raise HTTPException(status_code=403, detail="Permit issuance denied.") from error
 
     def record_verified():
-        logger.log_permit_event(tool_call, permit.permit_id, outcome="verified")
+        logger.log_permit_event(tool_call, permit.permit_id, outcome="verified",
+                                policy_version=permit.policy_version)
 
     result_status = "success"
     try:
-        logger.log_permit_event(tool_call, permit.permit_id, outcome="issued")
+        logger.log_permit_event(tool_call, permit.permit_id, outcome="issued",
+                                policy_version=permit.policy_version)
         output = executor.execute(tool_call, permit=permit, on_permit_verified=record_verified)
         if isinstance(output, TestRunResult):
             result_status = "success" if output.exit_code == 0 else "error"
@@ -112,7 +124,9 @@ def _execute_tool(tool_call: ToolCall, request: Request) -> ToolResult:
         raise HTTPException(status_code=503, detail="Audit storage is unavailable.") from error
     except PermitVerificationError as error:
         try:
-            logger.log_permit_event(tool_call, permit.permit_id, outcome="rejected")
+            logger.log_permit_event(tool_call, permit.permit_id, outcome="rejected",
+                                    policy_version=permit.policy_version,
+                                    reason_code=error.reason_code)
         except sqlite3.Error as audit_error:
             raise HTTPException(status_code=503, detail="Audit storage is unavailable.") from audit_error
         raise HTTPException(status_code=403, detail="Permit verification denied.") from error

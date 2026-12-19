@@ -29,6 +29,8 @@ See [setup, example data and limitations](docs/audit-viewer.md).
 
 ## Documentation
 
+- [Policy generation and controlled restart](docs/policy-version.md) - required signed policy versions on this branch.
+
 - [Deployment and verification guide](docs/deployment.md)
 - [Normal task and README prompt injection demo](docs/demo-guide.md)
 - [Agent model integration](docs/agent-integration.md)

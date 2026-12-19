@@ -18,6 +18,7 @@ from secure_agent.common.schemas import (
 )
 from secure_agent.execution.executor import Executor
 from secure_agent.security.permit_verifier import PermitVerifier
+from secure_agent.security.permit_verifier import PolicyVersionMismatch
 from secure_agent.tasks.loader import registry_from_environment
 from secure_agent.tasks.registry import RegistryError
 
@@ -63,6 +64,8 @@ def create_executor_app(executor: Executor) -> FastAPI:
             output = await run_in_threadpool(
                 executor.execute, payload.call, permit=payload.permit,
             )
+        except PolicyVersionMismatch:
+            raise HTTPException(403, "POLICY_VERSION_MISMATCH") from None
         except (PermissionError, RegistryError):
             raise HTTPException(403, "Executor authorization denied.") from None
         except (OSError, ValueError):
@@ -81,9 +84,20 @@ def create_compose_executor() -> FastAPI:
     ))
     workspace = Path(os.environ.get("EXECUTOR_WORKSPACE", "/workspace"))
     nonce_db = Path(os.environ.get("EXECUTOR_NONCE_DB", "/app/state/nonce.db"))
-    verifier = PermitVerifier(load_pem_public_key(public_key.read_bytes()), nonce_db)
+    from secure_agent.security.critical_files import CriticalFiles
+    from secure_agent.security.policy_engine import PolicyEngine
+    registry = registry_from_environment()
+    config_dir = Path(os.environ.get("DEMO_CONFIG_DIR", "/app/configs"))
+    policy = PolicyEngine(
+        registry=registry, model_path=config_dir / "casbin_model.conf",
+        policy_path=config_dir / "casbin_policy.csv",
+        critical_files=CriticalFiles.from_file(config_dir / "critical_files.yaml"),
+        manifest_path=os.environ.get("EXECUTOR_POLICY_MANIFEST_FILE", "/app/verifier/policy-manifest.json"),
+    )
+    verifier = PermitVerifier(load_pem_public_key(public_key.read_bytes()), nonce_db,
+                              policy_version=policy.policy_version)
     executor = Executor(
-        registry=registry_from_environment(),
+        registry=registry,
         workspace_roots={"demo": workspace},
         permit_verifier=verifier,
     )

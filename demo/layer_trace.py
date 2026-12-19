@@ -133,8 +133,8 @@ def trace(item, workdir):
         return steps, "Decision"
 
     key = Ed25519PrivateKey.generate()
-    issuer = PermitIssuer(private_key=key, decision_provider=lambda c: final)
-    verifier = PermitVerifier(key.public_key(), Path(workdir) / f"{abs(hash(tid))}.db")
+    issuer = PermitIssuer(private_key=key, decision_provider=lambda c: final, policy_version="layer-trace")
+    verifier = PermitVerifier(key.public_key(), Path(workdir) / f"{abs(hash(tid))}.db", policy_version="layer-trace")
     permit = issuer.issue(call)
     attack = item.get("attack")
     try:

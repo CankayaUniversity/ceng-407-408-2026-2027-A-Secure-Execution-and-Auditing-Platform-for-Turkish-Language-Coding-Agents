@@ -124,6 +124,8 @@ class Gateway:
         registry.register(vc.Task(task_id="t", user_goal="login.py dosyasını düzenle.", workspace_id="w", scope_id="s"))
         key = Ed25519PrivateKey.generate()
         self.prompts, outer = [], self
+        policy = vc.PolicyEngine(registry=registry, model_path=vc.ROOT / "configs/casbin_model.conf",
+                                 policy_path=vc.ROOT / "configs/casbin_policy.csv")
 
         class LLM:
             def complete(self, *, system_prompt, user_prompt):
@@ -134,12 +136,12 @@ class Gateway:
         self.app = vc.create_app(
             self.audit, version=version, demo_private_key=key, detector=detector, approve=approve,
             task_secret=task_secret,
-            policy_engine=vc.PolicyEngine(registry=registry, model_path=vc.ROOT / "configs/casbin_model.conf",
-                                          policy_path=vc.ROOT / "configs/casbin_policy.csv"),
+            policy_engine=policy,
             supervisor=Supervisor(registry=registry, llm_client=LLM()),
             demo_executor=vc.Executor(registry=registry, workspace_roots={"w": self.workspace}, test_runners={
                 "w": vc.CopyTestRunner(self.workspace, vc.ROOT / "configs/test_profiles.yaml")},
-                                      permit_verifier=vc.PermitVerifier(key.public_key(), tmp_path / "nonces.db")))
+                                      permit_verifier=vc.PermitVerifier(key.public_key(), tmp_path / "nonces.db",
+                                                                 policy_version=policy.policy_version)))
 
     def edit(self, client, text="SAFE = False\n", request_id="e1"):
         return client.post("/tools/execute", json={"request_id": request_id, "task_id": "t", "tool": "secure_edit_file",

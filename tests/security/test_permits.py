@@ -27,7 +27,7 @@ def signed_edit(tmp_path, monkeypatch, permit_material, edit_call):
     key, issuer, _ = permit_material
     permit = issuer.issue(edit_call)
     clock = Mock(return_value=permit.expires_at - timedelta(microseconds=1))
-    verifier = PermitVerifier(key.public_key(), tmp_path / "executor-nonces.db", clock=clock)
+    verifier = PermitVerifier(key.public_key(), tmp_path / "executor-nonces.db", clock=clock, policy_version="test-policy-v1")
 
     scope = TaskScope(
         scope_id="edit-scope", workspace_id="workspace",

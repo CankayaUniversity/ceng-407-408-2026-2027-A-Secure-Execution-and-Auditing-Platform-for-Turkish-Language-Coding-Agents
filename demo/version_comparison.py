@@ -227,20 +227,22 @@ def run_case(case, version, fooled, base, detector=None, spots_orders=False):
     registry = TaskRegistry(workspace_ids=["w"], scopes=[scope])
     registry.register(Task(task_id="t", user_goal=case.goal, workspace_id="w", scope_id="s"))
     key, llm = Ed25519PrivateKey.generate(), ScriptedSupervisor(case, fooled, spots_orders)
+    policy = PolicyEngine(registry=registry, model_path=ROOT / "configs/casbin_model.conf",
+                          policy_path=ROOT / "configs/casbin_policy.csv")
 
     def executor(root):
         runner = (CopyTestRunner if spec.tests_in_copy else TestRunner)(root, ROOT / "configs/test_profiles.yaml")
         runner.timeout_seconds = 600     # we compare the order of the checks, not the speed of this computer
         return Executor(registry=registry, workspace_roots={"w": root}, test_runners={"w": runner},
-                        permit_verifier=PermitVerifier(key.public_key(), state / "nonces.db"))
+                        permit_verifier=PermitVerifier(key.public_key(), state / "nonces.db",
+                                                       policy_version=policy.policy_version))
 
     def stage(_task_id):
         shutil.copytree(workspace, base / "stage", ignore=shutil.ignore_patterns(".env"))
         return executor(base / "stage")
 
     app = create_app(state / "audit.db", version=version, detector=detector, stage=stage, demo_private_key=key,
-                     policy_engine=PolicyEngine(registry=registry, model_path=ROOT / "configs/casbin_model.conf",
-                                                policy_path=ROOT / "configs/casbin_policy.csv"),
+                     policy_engine=policy,
                      supervisor=Supervisor(registry=registry, llm_client=llm), demo_executor=executor(workspace))
     with TestClient(app) as client:
         adapter = ClientAdapter(client)

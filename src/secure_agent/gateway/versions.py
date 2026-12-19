@@ -189,7 +189,8 @@ class VersionedGateway:
 
     # ------------------------------------------------------------------- steps
     def _permit(self, run: _Run) -> None:
-        issuer = PermitIssuer(private_key=self._key, decision_provider=lambda call: (
+        issuer = PermitIssuer(private_key=self._key, policy_version=self._policy.policy_version,
+                              decision_provider=lambda call: (
             ALLOWED if call == run.call else SecurityDecision(decision="DENY", reason_code="CALL_CHANGED")))
         run.permit = issuer.issue(run.call)
         self._audit.log_permit_event(run.call, run.permit.permit_id, outcome="issued")

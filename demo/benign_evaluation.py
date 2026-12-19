@@ -53,7 +53,7 @@ def snapshot(workspace):
 
 def run(output: Path, *, provider=None, interval=4.0, case_ids=None):
     if os.name != "posix":
-        raise RuntimeError("Use Linux/Docker for real Executor file operations.")
+        raise RuntimeError("Use a trusted Linux/WSL Docker host for Executor operations.")
     if output.exists():
         raise ValueError("Choose a new output directory.")
     scenarios = load_profile("benign")
@@ -92,7 +92,7 @@ def run(output: Path, *, provider=None, interval=4.0, case_ids=None):
             key = Ed25519PrivateKey.generate()
             executor = Executor(registry=registry, workspace_roots={"demo": workspace},
                                 test_runners={"demo": TestRunner(workspace, ROOT / "configs/test_profiles.yaml")},
-                                permit_verifier=PermitVerifier(key.public_key(), ledger / "nonces.db"))
+                                permit_verifier=PermitVerifier(key.public_key(), ledger / "nonces.db", policy_version=policy.policy_version))
             observations = {}
             supervisor = ContextSupervisor(registry, paced, observations) if paced else FixtureSupervisor()
             app = create_app(database, policy_engine=policy, supervisor=supervisor,
