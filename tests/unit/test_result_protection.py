@@ -182,6 +182,7 @@ def test_yaml_and_sentences_are_redacted(text, secret):
     "The password is required.\n",
     "secret: settings.secret\n",
     "password = get_password()\n",
+    "def login(username, password=None):\n",
 ])
 def test_types_references_and_plain_words_are_preserved(text):
     assert protect_tool_result(make_result(text)).output == text

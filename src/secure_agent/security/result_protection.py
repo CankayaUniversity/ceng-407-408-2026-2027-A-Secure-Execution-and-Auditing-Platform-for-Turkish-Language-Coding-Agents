@@ -110,7 +110,7 @@ def configured_secrets() -> tuple[str, ...]:
 
 def _is_code(prefix: str, value: str) -> bool:
     field = re.split(r"[=:]", prefix.strip().lstrip("\"'"))[0].strip(" \t\"'").lower()
-    if _CODE_VALUE.fullmatch(value) or "tokenizer" in field:
+    if _CODE_VALUE.fullmatch(value.rstrip("):")) or _CODE_VALUE.fullmatch(value) or "tokenizer" in field:
         return True
     if field.endswith("tokens") and value.rstrip("):").isdigit():      # max_tokens=100
         return True

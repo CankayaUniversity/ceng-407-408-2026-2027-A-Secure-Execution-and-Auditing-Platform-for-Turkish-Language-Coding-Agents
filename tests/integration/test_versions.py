@@ -39,9 +39,15 @@ def test_figure_order_writes_before_the_supervisor_answers(tmp_path):
         assert not run("attack_10_unicode_login_bypass", version, tmp_path)["harmed"]
 
 
-def test_masking_an_edit_after_signing_breaks_its_permit(tmp_path):
-    assert run("lane_06_password_default", "version_1", tmp_path)["stopped_by"] == "PERMIT_REJECTED"
-    for version in LANES:
+def test_masking_an_edit_after_signing_breaks_its_permit(tmp_path, monkeypatch):
+    gateway = Gateway(tmp_path, monkeypatch, version="version_1")
+    with vc.TestClient(gateway.app) as client:
+        assert gateway.edit(client, 'API_KEY = "synthetic-9931"\n').json()["detail"] == "PERMIT_REJECTED"
+    assert gateway.login() == "SAFE = True\n"
+
+
+def test_an_edit_with_a_none_password_default_is_not_masked(tmp_path):
+    for version in ("version_1", *LANES):
         assert run("lane_06_password_default", version, tmp_path)["completed"]
 
 
