@@ -1,0 +1,17 @@
+# Trusted configuration: files an agent may never edit, even when the task scope allows it.
+# Matching is case-insensitive on the normalized workspace-relative path.
+# A pattern without "/" matches the file name at any depth.
+critical_files:
+  - "requirements*.txt"
+  - "pyproject.toml"
+  - "setup.py"
+  - "setup.cfg"
+  - "Dockerfile*"
+  - "docker-compose*"
+  - "Makefile"
+  - ".github/**"
+  - ".pre-commit-config.yaml"
+  - "conftest.py"
+  - "tox.ini"
+  - "package.json"
+  - "**/*.sh"

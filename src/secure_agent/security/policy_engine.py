@@ -27,6 +27,7 @@ from secure_agent.common.schemas import (
     ToolName,
     parse_tool_call,
 )
+from secure_agent.security.critical_files import CriticalFiles
 from secure_agent.tasks.registry import TaskNotFoundError, TaskRegistry
 
 
@@ -70,8 +71,10 @@ class PolicyEngine:
         registry: TaskRegistry,
         model_path: str | Path,
         policy_path: str | Path,
+        critical_files: CriticalFiles | None = None,
     ) -> None:
         self._registry = registry
+        self._critical = critical_files if critical_files is not None else CriticalFiles()
         self._lock = RLock()
         try:
             model_file = Path(model_path).resolve(strict=True)
@@ -123,5 +126,8 @@ class PolicyEngine:
             )
 
         if allowed is True:
+            # Casbin ALLOW never overrides a critical file: DENY > ALLOW.
+            if validated_call.tool == "secure_edit_file" and self._critical.matches(resource):
+                return SecurityDecision(decision="DENY", reason_code="CRITICAL_FILE_DENIED")
             return SecurityDecision(decision="ALLOW", reason_code="POLICY_ALLOWED")
         return SecurityDecision(decision="DENY", reason_code="POLICY_DENIED")
