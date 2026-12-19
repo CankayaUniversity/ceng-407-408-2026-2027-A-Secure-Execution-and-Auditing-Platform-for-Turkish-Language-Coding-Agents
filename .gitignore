@@ -21,3 +21,5 @@ __pycache__/
 /reports/evaluation/evidence/benign-*/audit_graph_validation.json
 /reports/evaluation/evidence/attack-*/scenario_results.json
 /reports/evaluation/evidence/attack-*/audit_graph_validation.json
+CLAUDE.md
+CLAUDE.md

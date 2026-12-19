@@ -1,5 +1,6 @@
 """Inspect existing graph evidence without reading source file contents."""
 
+import posixpath
 from pathlib import PurePosixPath
 
 import networkx as nx
@@ -9,7 +10,8 @@ from secure_agent.provenance.models import GraphAssessment, ProvenanceEdge, Prov
 
 
 def _sensitive(path: str) -> bool:
-    parts = PurePosixPath(path).parts
+    # Collapse "." segments and duplicate slashes (".." is already rejected by the schema).
+    parts = PurePosixPath(posixpath.normpath(path)).parts if path else ()
     return any(part == ".git" or part == ".env" or part.startswith(".env.")
                for part in parts)
 
