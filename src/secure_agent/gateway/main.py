@@ -14,6 +14,8 @@ from secure_agent.audit.repository import AuditRepository
 from secure_agent.gateway.routes import router
 from secure_agent.gateway.orchestrator import SecurityOrchestrator
 from secure_agent.security.supervisor import Supervisor
+from secure_agent.security.human_review import ReviewBroker
+from secure_agent.security.supervision.service import SupervisorService
 
 
 if TYPE_CHECKING:
@@ -29,6 +31,9 @@ def create_app(
     demo_executor: Executor | ReadOnlyExecutorClient | None = None,
     supervisor: Supervisor | ReadmeDemoSupervisor | None = None,
     demo_private_key: Ed25519PrivateKey | None = None,
+    supervisor_service: SupervisorService | None = None,
+    review_broker: ReviewBroker | None = None,
+    on_event=None,
 ) -> FastAPI:
     """Create a Gateway with file-backed audit storage."""
     if demo_executor is not None and policy_engine is None:
@@ -55,10 +60,20 @@ def create_app(
             app.state.provenance_recorder = recorder
             inspector = GraphInspector()
             graph_provider = lambda call: inspector.inspect(call, recorder.snapshot())
-        app.state.orchestrator = (
-            SecurityOrchestrator(policy_engine, supervisor, app.state.audit_logger, graph_provider)
-            if policy_engine is not None else None
-        )
+        app.state.review_broker = review_broker
+        if policy_engine is not None and supervisor_service is not None:
+            # v2 pipeline: Policy -> Gate -> Supervisor service -> human review.
+            if not supervisor_service.has_graph_provider and app.state.provenance_recorder is not None:
+                supervisor_service.set_graph_provider(app.state.provenance_recorder.snapshot)
+            from secure_agent.gateway.pipeline import SecurityPipeline
+            app.state.orchestrator = SecurityPipeline(
+                policy_engine, supervisor_service, app.state.audit_logger,
+                review_broker, on_event)
+        else:
+            app.state.orchestrator = (
+                SecurityOrchestrator(policy_engine, supervisor, app.state.audit_logger, graph_provider)
+                if policy_engine is not None else None
+            )
         yield
 
     app = FastAPI(

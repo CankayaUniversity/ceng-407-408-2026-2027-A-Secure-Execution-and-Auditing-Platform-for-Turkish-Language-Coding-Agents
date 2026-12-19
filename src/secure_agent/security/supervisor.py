@@ -157,7 +157,8 @@ class OpenAIResponsesClient:
         self._model = model
         self._max_output_tokens = max_output_tokens
 
-    def complete(self, *, system_prompt: str, user_prompt: str) -> str:
+    def complete(self, *, system_prompt: str, user_prompt: str,
+                 response_schema: dict | None = None) -> str:
         response = self._client.responses.create(
             model=self._model,
             instructions=system_prompt,
@@ -167,7 +168,8 @@ class OpenAIResponsesClient:
                     "type": "json_schema",
                     "name": "supervisor_verdict",
                     "strict": True,
-                    "schema": _LLMVerdict.model_json_schema(),
+                    "schema": (response_schema if response_schema is not None
+                               else _LLMVerdict.model_json_schema()),
                 }
             },
             max_output_tokens=self._max_output_tokens,
