@@ -37,6 +37,7 @@ from secure_agent.common.schemas import (
     ToolResult, parse_tool_call,
 )
 from secure_agent.detection import MARKER, SUSPICIOUS, Cleaned, Detector
+from secure_agent.execution.filesystem import BaseChangedError
 from secure_agent.execution.test_runner import TestRunResult
 from secure_agent.provenance.inspector import GraphInspector
 from secure_agent.provenance.models import GraphAssessment
@@ -149,6 +150,8 @@ class _Run:
     decision_ids: list[str] = field(default_factory=list)   # audit event ids of the decisions on this call
     base_text: str | None = None                  # the file as it was when the Supervisor decided
     extra_review: str | None = None               # reason for a person to look, whatever the Supervisor says
+    approved: bool = False                        # a person said yes to this call
+    manifest: dict | None = None                  # test files and their tree hash, as the Supervisor saw them
 
     @property
     def text_in(self) -> bool:
@@ -162,14 +165,20 @@ class VersionedGateway:
         audit_logger: AuditLogger, recorder: ProvenanceRecorder, private_key: Ed25519PrivateKey,
         executor, detector: Detector, approve: Callable[..., bool] | None = None,
         stage: Callable[[str], object] | None = None,
+        goal_of: Callable[[str], str] | None = None,
+        approval_valid: Callable[[str], bool] | None = None,
     ) -> None:
-        """executor and the result of stage(task_id) need an Executor.execute() method."""
+        """executor and the result of stage(task_id) need an Executor.execute() method.
+
+        goal_of(task_id) gives the person the user's goal next to the question. approval_valid(request_id) is
+        asked again right before a change that a person approved runs, so a late or expired yes is not used."""
         self.version = VERSIONS[version]
         if self.version.staged and stage is None:
             raise ValueError(f"{version} edits a copy and needs a stage factory.")
         self._policy, self._supervisor, self._audit = policy, supervisor, audit_logger
         self._recorder, self._key, self._executor = recorder, private_key, executor
         self._detector, self._approve, self._stage = detector, approve, stage
+        self._goal_of, self._approval_valid = goal_of, approval_valid
         self._tasks: dict[str, _Task] = {}
         self._stages: dict[str, object] = {}
         self._lock = RLock()
@@ -212,6 +221,8 @@ class VersionedGateway:
             if isinstance(run.call, EditFileToolCall):
                 evidence["content_sha256"] = _sha256(run.call.arguments.content)
                 evidence["base_sha256"] = _sha256(run.base_text) if run.base_text is not None else None
+            elif run.manifest is not None:
+                evidence["content_sha256"] = run.manifest["tree_sha256"]
         run.permit = issuer.issue(run.call, **evidence)
         self._audit.log_permit_event(run.call, run.permit.permit_id, outcome="issued")
         if evidence:
@@ -220,6 +231,9 @@ class VersionedGateway:
 
     def _execute(self, run: _Run) -> None:
         call = run.call
+        if run.approved and self._approval_valid is not None and not self._approval_valid(call.request_id):
+            self._log(call, "approval_expired", request_id=call.request_id)
+            self._refuse(call, SecurityDecision(decision="DENY", reason_code="APPROVAL_EXPIRED"))
         if (self.version.facts and isinstance(call, EditFileToolCall)
                 and call.arguments.path not in run.task.before):
             run.task.before[call.arguments.path] = self._current_text(call)
@@ -296,8 +310,14 @@ class VersionedGateway:
 
     def _detect_code(self, run: _Run) -> None:
         try:
-            run.code = {path: _masked(text) for path, text in
-                        self._executor_for(run.call.task_id).code_for_tests(run.call.task_id).items()}
+            executor = self._executor_for(run.call.task_id)
+            if self.version.evidence and hasattr(executor, "test_manifest"):
+                # One look, used twice: the Supervisor reads this code, the permit signs this tree.
+                run.manifest = executor.test_manifest(run.call.task_id)
+                shown = run.manifest["code"]
+            else:
+                shown = executor.code_for_tests(run.call.task_id)
+            run.code = {path: _masked(text) for path, text in shown.items()}
         except Exception:
             self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="TEST_CODE_UNAVAILABLE"))
         for path, text in run.code.items():
@@ -339,13 +359,15 @@ class VersionedGateway:
         if decision.decision == "REVIEW" and self._approve is not None:
             shown = run.result.output if run.text_in else diff + "".join(
                 f"\n{path}:\n{text}" for path, text in run.code.items())
+            more = self._for_the_person(run, answer) if self.version.evidence else {}
             approved = self._approve(request_id=call.request_id, task=call.task_id,
                                      target=getattr(call.arguments, "path", call.tool),
                                      reason=decision.reason_code,
-                                     diff=_masked(shown) if self.version.evidence else shown)
+                                     diff=_masked(shown) if self.version.evidence else shown, **more)
             run.decision_ids.append(self._log(call, "human_decision", approved=approved,
                                               reason_code=decision.reason_code))
             if approved:
+                run.approved = True
                 if run.permit is not None and run.result is None:
                     self._permit(run)     # a permit lives 60 seconds, a person may need longer
                 return
@@ -354,6 +376,23 @@ class VersionedGateway:
             self._refuse(call, decision)
 
     # ----------------------------------------------------------------- helpers
+    def _for_the_person(self, run: _Run, answer: SupervisorDecision) -> dict[str, str]:
+        """What a person sees beside the diff: the goal, what the Supervisor said, the lines the Detector marked."""
+        call = run.call
+        def span(part: list[int]) -> str:
+            return f"{min(part)}-{max(part)}" if min(part) != max(part) else str(min(part))
+        flagged = [span(part) for part in (run.suspicious or []) if part]
+        for path, parts in run.suspicious_code.items():
+            flagged += [f"{path}:{span(part)}" for part in parts if part]
+        goal = ""
+        if self._goal_of is not None:
+            try:
+                goal = str(self._goal_of(call.task_id))
+            except Exception:
+                goal = ""
+        return {"goal": goal, "supervisor_reason": f"{answer.verdict}: {answer.reason}"[:1000],
+                "flagged": ", ".join(flagged)}
+
     def _task(self, task_id: str) -> _Task:
         with self._lock:
             return self._tasks.setdefault(task_id, _Task())
@@ -408,6 +447,9 @@ class VersionedGateway:
         except PermitVerificationError:
             self._audit.log_permit_event(call, permit.permit_id, outcome="rejected")
             self._refuse(call, SecurityDecision(decision="DENY", reason_code="PERMIT_REJECTED"))
+        except BaseChangedError as error:         # the file or the test files are not what was decided on
+            self._log(call, "base_changed", reason_code=str(error))
+            status, output = "error", str(error)
         except PermissionError:
             status, output = "denied", "Executor denied the operation."
         except (OSError, RuntimeError, ValueError):

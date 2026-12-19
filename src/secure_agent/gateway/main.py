@@ -26,6 +26,51 @@ if TYPE_CHECKING:
     from secure_agent.execution.executor import Executor
 
 
+MAX_EDIT_BODY_BYTES = 8 * 1024 * 1024      # a 1 MiB file can grow six times as JSON, plus the rest of the call
+MAX_OTHER_BODY_BYTES = 64 * 1024
+
+
+class BodyLimit:
+    """Stop a request body that is too big before it is parsed. Same limits as the Executor service."""
+
+    def __init__(self, app) -> None:
+        self._app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return await self._app(scope, receive, send)
+        limit = MAX_EDIT_BODY_BYTES if scope["path"] == "/tools/execute" else MAX_OTHER_BODY_BYTES
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared is not None and declared.isdigit() and int(declared) > limit:
+            return await self._refuse(send)
+        seen = 0
+
+        async def counted():
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > limit:
+                    raise _TooLarge()
+            return message
+
+        try:
+            await self._app(scope, counted, send)
+        except _TooLarge:
+            await self._refuse(send)
+
+    @staticmethod
+    async def _refuse(send) -> None:
+        body = b'{"detail":"Request is too large."}'
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+
+class _TooLarge(Exception):
+    pass
+
+
 def create_app(
     database_path: str | Path | None = None, *,
     policy_engine: PolicyEngine | None = None,
@@ -37,6 +82,8 @@ def create_app(
     detector: Detector | None = None,
     approve: Callable[..., bool] | None = None,
     stage: Callable[[str], Executor] | None = None,
+    goal_of: Callable[[str], str] | None = None,
+    approval_valid: Callable[[str], bool] | None = None,
 ) -> FastAPI:
     """Create a Gateway with file-backed audit storage.
 
@@ -86,6 +133,7 @@ def create_app(
                 audit_logger=app.state.audit_logger, recorder=app.state.provenance_recorder,
                 private_key=demo_private_key, executor=demo_executor,
                 detector=detector or TurkishDetector(), approve=approve, stage=stage,
+                goal_of=goal_of, approval_valid=approval_valid,
             )
         yield
 
@@ -95,6 +143,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.include_router(router)
+    app.add_middleware(BodyLimit)
     return app
 
 

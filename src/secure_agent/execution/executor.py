@@ -84,8 +84,13 @@ class Executor:
         self,
         payload: object, *, permit: object = None,
         on_permit_verified: Callable[[], None] | None = None,
+        result_info: dict[str, str] | None = None,
     ) -> list[str] | str | TestRunResult | None:
-        """Validate and dispatch a tool call within its registered scope."""
+        """Validate and dispatch a tool call within its registered scope.
+
+        An edit returns None. If result_info is given, the SHA-256 of the new text is put in it
+        as "new_sha256" (the service sends it back to the Gateway).
+        """
         call = parse_tool_call(payload)
         if self._permit_verifier is None or permit is None:
             raise ExecutionDenied("Execution requires a verified permit.")
@@ -139,10 +144,11 @@ class Executor:
                     "File modification is not authorized."
                 )
 
-            filesystem.edit_file(
-                path,
-                call.arguments.content,
-            )
+            # The base hash the permit was checked against is checked again at the write itself.
+            guard = {"expected_base_sha256": base_sha256} if base_sha256 is not None else {}
+            new_sha256 = filesystem.edit_file(path, call.arguments.content, **guard)
+            if result_info is not None and isinstance(new_sha256, str):
+                result_info["new_sha256"] = new_sha256
             return None
 
         if isinstance(call, RunTestsToolCall):
@@ -164,14 +170,23 @@ class Executor:
 
         raise ExecutionDenied("Unsupported tool operation.")
 
+    @property
+    def runs_tests(self) -> bool:
+        """True only for an Executor that holds a test runner itself (tests; Compose uses the launcher)."""
+        return bool(self._test_runners)
+
     def _own_hashes(self, call) -> tuple[str | None, str | None]:
         """Hashes the Executor computes itself; the permit must match them.
 
-        Only EDIT has them for now: the new text, and the file as it is now (read only
-        when the scope lets the call edit that file). TEST needs the file-list hash
-        from the test launcher and is not computed here, so a TEST permit that
-        signs a content hash is rejected until it is.
+        EDIT: the new text, and the file as it is now (read only when the scope lets the call
+        edit that file). TEST: the tree hash of the files a run would start from (snapshot.py),
+        the same one the test launcher computes.
         """
+        if isinstance(call, RunTestsToolCall):
+            try:
+                return self.test_manifest(call.task_id)["tree_sha256"], None
+            except Exception:       # cannot be computed: a signed hash cannot match
+                return None, None
         if not isinstance(call, EditFileToolCall):
             return None, None
         content = hashlib.sha256(call.arguments.content.encode("utf-8")).hexdigest()
@@ -189,10 +204,27 @@ class Executor:
 
     def code_for_tests(self, task_id: str) -> dict[str, str]:
         """Test files that a run starts. Only for the Gateway's check, never for the Agent."""
-        runner = self._test_runners.get(self._registry.get(task_id).workspace_id)
-        if runner is None:
-            return {}
-        root = runner.workspace_root
-        files = [root / "conftest.py", root / "tests/conftest.py", *sorted((root / "tests/unit").rglob("*.py"))]
-        return {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8", errors="replace")
-                for path in files if path.is_file() and path.resolve().is_relative_to(root)}
+        return self.test_manifest(task_id)["code"]
+
+    def test_manifest(self, task_id: str) -> dict[str, object]:
+        """What a test run would start from: the files with their hashes, the tree hash, the test code.
+
+        The tree hash is the one the TEST permit signs and the test launcher recomputes (snapshot.py).
+        Only the Gateway may ask, over the internal network (see the /test-manifest route).
+        """
+        from secure_agent.execution.snapshot import collect, tree_sha256
+
+        task = self._registry.get(task_id)
+        scope = self._registry.get_scope(task_id)
+        filesystem = self._filesystems.get(task.workspace_id)
+        if filesystem is None or "secure_run_tests" not in scope.allowed_tools:
+            raise ExecutionDenied("This task does not run tests.")
+        files = collect(filesystem.root)
+        code = {}
+        for item in files:
+            parts = item.path.split("/")
+            if item.path in ("conftest.py", "tests/conftest.py") or (
+                    parts[:2] == ["tests", "unit"] and item.path.endswith(".py")):
+                code[item.path] = item.data.decode("utf-8", errors="replace")
+        return {"files": [{"path": item.path, "sha256": item.sha256} for item in files],
+                "tree_sha256": tree_sha256(files), "code": code}

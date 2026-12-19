@@ -340,7 +340,7 @@ def test_version_6_lists_without_the_detector(tmp_path, monkeypatch):
     gateway = Gateway(tmp_path, monkeypatch, version="version_6", detector=Never())
     with vc.TestClient(gateway.app) as client:
         listed = call(client, "secure_list_files", path=".")
-    assert json.loads(listed.json()["output"]) == ["README.md", "src"]
+    assert json.loads(listed.json()["output"]) == ["README.md", "src/"]
     assert gateway.prompts[0][1]["untrusted_sources"][-1]["content"] == listed.json()["output"]
 
 

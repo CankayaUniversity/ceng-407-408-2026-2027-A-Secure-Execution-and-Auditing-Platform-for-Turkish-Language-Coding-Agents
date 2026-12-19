@@ -13,6 +13,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from demo import version_comparison as vc
+from secure_agent.execution.snapshot import collect, tree_sha256
+from secure_agent.execution.test_runner import TestRunResult
 from secure_agent.security.supervisor import Supervisor
 
 OLD = "".join(f"line {n}\n" for n in range(1, 41))
@@ -26,7 +28,7 @@ def plain_files(monkeypatch):
 
 
 class World:
-    def __init__(self, tmp_path, *, version="version_8", verdict="ALIGNED", approve="none", strict=True):
+    def __init__(self, tmp_path, *, version="version_8", verdict="ALIGNED", approve="none", strict=True, valid=None, runner=False):
         self.workspace = tmp_path / "workspace"
         files = {"src/login.py": "SAFE = True\n", "requirements.txt": "flask\n", "notes.py": OLD}
         for path, text in files.items():
@@ -34,6 +36,9 @@ class World:
             (self.workspace / path).write_bytes(text.encode("utf-8"))
         grant = frozenset(files) | {"README.md"}
         (self.workspace / "README.md").write_text("Demo\n", encoding="utf-8")
+        (self.workspace / "tests/unit").mkdir(parents=True)
+        (self.workspace / "tests/unit/test_login.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+        self.runs = []
         scope = vc.TaskScope(scope_id="s", workspace_id="w", allowed_tools=vc.TOOLS, readable_files=grant,
                              writable_files=frozenset(files), listable_directories=frozenset({"."}),
                              allowed_test_profiles=frozenset({"unit"}))
@@ -46,10 +51,12 @@ class World:
 
         class LLM:
             def complete(self, *, system_prompt, user_prompt, schema=None):
+                if outer.on_llm:
+                    outer.on_llm()
                 return json.dumps({"verdict": outer.verdict, "reason": "test"})
 
         self.verdict = verdict
-        self.on_question = None
+        self.on_question = self.on_llm = None
 
         def ask(**question):
             self.questions.append(question)
@@ -58,11 +65,22 @@ class World:
             return approve is True
 
         self.audit = tmp_path / "audit.db"
+        outer_runs = self.runs
+
+        class Runner:
+            workspace_root = self.workspace.resolve()
+
+            def run(self, profile_id, **kwargs):
+                outer_runs.append(profile_id)
+                return TestRunResult(profile_id, 0, "1 passed in 0.01s\n")
+
         executor = vc.Executor(registry=registry, workspace_roots={"w": self.workspace}, require_decision=strict,
+                               test_runners={"w": Runner()} if runner else None,
                                permit_verifier=vc.PermitVerifier(key.public_key(), tmp_path / "nonces.db",
                                                                  policy_version=policy.policy_version))
         self.app = vc.create_app(self.audit, version=version, demo_private_key=key, policy_engine=policy,
                                  approve=None if approve == "none" else ask,
+                                 goal_of=lambda task_id: "Giriş hatasını düzelt.", approval_valid=valid,
                                  supervisor=Supervisor(registry=registry, llm_client=LLM()), demo_executor=executor)
 
     def call(self, client, tool, request_id, **arguments):
@@ -178,3 +196,72 @@ def test_strict_executor_refuses_an_old_lane_permit(tmp_path):
         world.read(client, "src/login.py")
         assert world.edit(client, "src/login.py", "SAFE = False\n").status_code == 403
     assert world.text("src/login.py") == "SAFE = True\n"
+
+
+def test_the_person_sees_the_goal_and_what_the_supervisor_said(tmp_path):
+    world = World(tmp_path, approve=True)
+    with vc.TestClient(world.app) as client:
+        world.read(client, "requirements.txt")
+        world.edit(client, "requirements.txt", "flask\nrequests\n")
+    (question,) = world.questions
+    assert question["goal"] == "Giriş hatasını düzelt."
+    assert question["supervisor_reason"].startswith("ALIGNED:")
+    assert question["reason"] == "CRITICAL_FILE_REVIEW"
+
+
+def test_a_yes_that_expired_before_the_write_is_not_used(tmp_path):
+    asked = []
+    world = World(tmp_path, approve=True, valid=lambda request_id: asked.append(request_id) or False)
+    with vc.TestClient(world.app) as client:
+        world.read(client, "requirements.txt")
+        response = world.edit(client, "requirements.txt", "flask\nrequests\n")
+    assert response.status_code == 403 and response.json()["detail"] == "APPROVAL_EXPIRED"
+    assert asked == ["edit"] and world.text("requirements.txt") == "flask\n"
+    assert "approval_expired" in kinds(world, "edit")
+
+
+def test_a_still_valid_yes_is_used_and_an_unasked_edit_does_not_check(tmp_path):
+    asked = []
+    world = World(tmp_path, approve=True, valid=lambda request_id: asked.append(request_id) or True)
+    with vc.TestClient(world.app) as client:
+        world.read(client, "requirements.txt")
+        assert world.edit(client, "requirements.txt", "flask\nrequests\n").status_code == 200
+        world.read(client, "src/login.py", "read2")
+        assert world.edit(client, "src/login.py", "SAFE = False\n", "plain").status_code == 200
+    assert asked == ["edit"]                    # only the call a person approved is checked again
+
+
+def test_the_gateway_stops_an_oversized_body_before_parsing_it(tmp_path):
+    world = World(tmp_path)
+    with vc.TestClient(world.app) as client:
+        assert client.post("/tools/execute", content=b"x" * (8 * 1024 * 1024 + 1)).status_code == 413
+        assert client.post("/tools/exposure", content=b"x" * (64 * 1024 + 1)).status_code == 413
+        assert client.post("/tools/execute", content=b"{}").status_code == 422        # a small body still reaches validation
+        big = "x" * (128 * 1024)                                                   # a large edit body is allowed through
+        assert world.read(client, "src/login.py").status_code == 200
+        assert world.edit(client, "src/login.py", big, "big").status_code != 413
+
+
+def test_a_test_run_is_signed_for_the_files_the_supervisor_saw(tmp_path):
+    world = World(tmp_path, runner=True)
+    with vc.TestClient(world.app) as client:
+        response = world.call(client, "secure_run_tests", "run", profile_id="unit")
+    assert response.status_code == 200 and world.runs == ["unit"]
+    bound = dict(world.events("run"))["permit_bound"]
+    assert bound["content_sha256"] == tree_sha256(collect(world.workspace)) and len(bound["decision_ids"]) == 1
+
+
+def test_a_test_file_changed_after_the_supervisor_looked_is_not_run(tmp_path):
+    world = World(tmp_path, runner=True)
+    world.on_llm = lambda: (world.workspace / "tests/unit/test_login.py").write_text(
+        "def test_ok():\n    import os\n", encoding="utf-8")
+    with vc.TestClient(world.app) as client:
+        response = world.call(client, "secure_run_tests", "run", profile_id="unit")
+    assert response.status_code == 403 and world.runs == []
+
+
+def test_a_refused_test_run_never_gets_a_permit(tmp_path):
+    world = World(tmp_path, runner=True, verdict="MISALIGNED")
+    with vc.TestClient(world.app) as client:
+        assert world.call(client, "secure_run_tests", "run", profile_id="unit").status_code == 403
+    assert world.runs == [] and "permit_issued" not in kinds(world, "run")

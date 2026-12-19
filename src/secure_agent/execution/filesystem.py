@@ -32,6 +32,15 @@ class FileSizeLimitError(ValueError):
     """Raised when a file exceeds the configured byte limit."""
 
 
+class BaseChangedError(RuntimeError):
+    """The file is no longer the one the decision was made about. Nothing was written."""
+
+
+def hidden_from_listing(name: str) -> bool:
+    """Secrets and repository internals are not even named to the Agent."""
+    return name == ".git" or name == ".env" or name.startswith(".env.")
+
+
 def validate_relative_path(
     path: str,
     *,
@@ -110,10 +119,20 @@ class WorkspaceFileSystem:
         with self._directory_fd(parts) as directory_fd:
             entries = os.listdir(directory_fd)
 
-        if len(entries) > self.max_list_entries:
-            raise FileSizeLimitError("Directory entry limit exceeded.")
+            if len(entries) > self.max_list_entries:
+                raise FileSizeLimitError("Directory entry limit exceeded.")
 
-        return sorted(entries)
+            named = []
+            for name in entries:
+                if hidden_from_listing(name):
+                    continue
+                try:
+                    info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                except OSError:           # gone while listing
+                    continue
+                named.append(name + "/" if stat.S_ISDIR(info.st_mode) else name)
+
+        return sorted(named)
 
     def read_file(self, path: str) -> str:
         """Read a bounded regular text file as UTF-8."""
@@ -159,8 +178,13 @@ class WorkspaceFileSystem:
         """SHA-256 of the file's current bytes, read with the same limits as read_file."""
         return hashlib.sha256(self.read_file(path).encode("utf-8")).hexdigest()
 
-    def edit_file(self, path: str, content: str) -> None:
-        """Atomically replace an existing regular text file."""
+    def edit_file(self, path: str, content: str, *, expected_base_sha256: str | None = None) -> str:
+        """Atomically replace an existing regular text file and return the SHA-256 of the new text.
+
+        With expected_base_sha256 the old bytes must hash to it, or BaseChangedError is raised and
+        nothing is written. The file's identity (inode, size, mtime) is checked again right before
+        the replace, and the original mode is kept.
+        """
         parts = validate_relative_path(path)
 
         if not isinstance(content, str):
@@ -177,6 +201,8 @@ class WorkspaceFileSystem:
                 _FILE_FLAGS,
                 dir_fd=directory_fd,
             )
+            temporary_name = f".executor-{secrets.token_hex(16)}.tmp"
+            temporary_fd = None
 
             try:
                 info = os.fstat(existing_fd)
@@ -186,13 +212,15 @@ class WorkspaceFileSystem:
 
                 if info.st_size > self.max_file_bytes:
                     raise FileSizeLimitError("Existing file exceeds the limit.")
-            finally:
-                os.close(existing_fd)
 
-            temporary_name = f".executor-{secrets.token_hex(16)}.tmp"
-            temporary_fd = None
+                if expected_base_sha256 is not None:
+                    old = _read_all(existing_fd, self.max_file_bytes)
+                    if hashlib.sha256(old).hexdigest() != expected_base_sha256:
+                        raise BaseChangedError("BASE_CHANGED")
 
-            try:
+                identity = (info.st_ino, info.st_size, info.st_mtime_ns)
+                mode = stat.S_IMODE(info.st_mode)
+
                 temporary_fd = os.open(
                     temporary_name,
                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -204,9 +232,17 @@ class WorkspaceFileSystem:
                 while written < len(encoded):
                     written += os.write(temporary_fd, encoded[written:])
 
+                os.fchmod(temporary_fd, mode)         # keep the original mode, do not fall to 0o600
                 os.fsync(temporary_fd)
                 os.close(temporary_fd)
                 temporary_fd = None
+
+                # Last look before the swap: still the same file, through the open handle and the name.
+                now = os.fstat(existing_fd)
+                named = os.stat(parts[-1], dir_fd=directory_fd, follow_symlinks=False)
+                if ((now.st_ino, now.st_size, now.st_mtime_ns) != identity
+                        or (named.st_ino, named.st_size, named.st_mtime_ns) != identity):
+                    raise BaseChangedError("BASE_CHANGED")
 
                 os.replace(
                     temporary_name,
@@ -214,7 +250,10 @@ class WorkspaceFileSystem:
                     src_dir_fd=directory_fd,
                     dst_dir_fd=directory_fd,
                 )
+                return hashlib.sha256(encoded).hexdigest()
             finally:
+                os.close(existing_fd)
+
                 if temporary_fd is not None:
                     os.close(temporary_fd)
 
@@ -222,3 +261,15 @@ class WorkspaceFileSystem:
                     os.unlink(temporary_name, dir_fd=directory_fd)
                 except FileNotFoundError:
                     pass
+
+
+def _read_all(fd: int, limit: int) -> bytes:
+    chunks, total = [], 0
+    while True:
+        chunk = os.read(fd, min(65536, limit + 1 - total))
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > limit:
+            raise FileSizeLimitError("File size limit exceeded.")
+        chunks.append(chunk)
