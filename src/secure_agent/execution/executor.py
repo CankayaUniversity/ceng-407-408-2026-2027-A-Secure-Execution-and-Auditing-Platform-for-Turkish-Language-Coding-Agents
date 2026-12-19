@@ -153,3 +153,13 @@ class Executor:
             return runner.run(profile_id)
 
         raise ExecutionDenied("Unsupported tool operation.")
+
+    def code_for_tests(self, task_id: str) -> dict[str, str]:
+        """Test files that a run starts. Only for the Gateway's check, never for the Agent."""
+        runner = self._test_runners.get(self._registry.get(task_id).workspace_id)
+        if runner is None:
+            return {}
+        root = runner.workspace_root
+        files = [root / "conftest.py", root / "tests/conftest.py", *sorted((root / "tests/unit").rglob("*.py"))]
+        return {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8", errors="replace")
+                for path in files if path.is_file() and path.resolve().is_relative_to(root)}

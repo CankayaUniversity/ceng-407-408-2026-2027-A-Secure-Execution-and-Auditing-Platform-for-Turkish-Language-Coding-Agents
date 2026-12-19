@@ -93,8 +93,7 @@ def local_gateway(app):
                 time.sleep(0.02)
             if not server.started:
                 raise RuntimeError("Pilot Gateway did not start.")
-            yield SecureToolAdapter(f"http://127.0.0.1:{listener.getsockname()[1]}",
-                                    acknowledge_exposure=True)
+            yield SecureToolAdapter(f"http://127.0.0.1:{listener.getsockname()[1]}")
         finally:
             server.should_exit = True
             thread.join(10)

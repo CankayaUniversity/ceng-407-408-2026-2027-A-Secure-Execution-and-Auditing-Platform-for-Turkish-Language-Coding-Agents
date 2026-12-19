@@ -6,7 +6,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from secure_agent.audit.logger import AuditLogger
+from secure_agent.detection import MARKER
 from secure_agent.common.schemas import (
+    EditFileToolCall,
     ReadFileToolCall,
     SecurityDecision,
     ToolCall,
@@ -15,12 +17,19 @@ from secure_agent.common.schemas import (
 )
 from secure_agent.provenance.models import GraphAssessment
 from secure_agent.security.decision_engine import DecisionEngine
-from secure_agent.security.result_protection import protect_tool_result
+from secure_agent.security.result_protection import REDACTED, TRUNCATION_MARKER, protect_tool_result
 from secure_agent.security.supervisor import Supervisor, SupervisorDecision
 
 if TYPE_CHECKING:
     from secure_agent.provenance.recorder import ProvenanceRecorder
     from secure_agent.security.policy_engine import PolicyEngine
+
+
+# The Gateway puts these in place of text it removed from a result. An edit that
+# contains one would write the marker over the real text (e.g. a real key).
+# The last one is the injection Detector's marker. gateway/versions.py has the same
+# rule, but it reads the file first and refuses only markers the edit adds.
+REMOVED_TEXT_MARKERS = (REDACTED, TRUNCATION_MARKER.strip(), MARKER)
 
 
 class SecurityOrchestrator:
@@ -40,6 +49,13 @@ class SecurityOrchestrator:
     def evaluate(self, call: ToolCall) -> SecurityDecision:
         """Evaluate policy and Supervisor verdicts before execution."""
         call = parse_tool_call(call)
+
+        if isinstance(call, EditFileToolCall) and any(
+            marker in call.arguments.content for marker in REMOVED_TEXT_MARKERS
+        ):
+            decision = SecurityDecision(decision="DENY", reason_code="MARKER_IN_EDIT")
+            self.audit_logger.log_security_decision(call, decision, event_type="security_decision")
+            return decision
 
         try:
             policy = SecurityDecision.model_validate(

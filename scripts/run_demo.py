@@ -81,14 +81,38 @@ except OSError as error:
 """
 
 AGENT_NETWORK_PROBE = """
+import errno
+import json
 import socket
 import sys
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
 try:
     with socket.create_connection((sys.argv[1], 8001), timeout=2):
         raise AssertionError("Agent reached the executor directly.")
 except OSError:
     pass
+try:
+    with socket.create_connection(("192.0.2.1", 443), timeout=2):
+        raise AssertionError("Agent has a direct external connection.")
+except OSError as error:
+    assert error.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EACCES, errno.EPERM}, (
+        "Agent IPv4 isolation could not be confirmed."
+    )
+with socket.create_connection(("llm_egress", 3128), timeout=2) as proxy:
+    proxy.sendall(b"CONNECT example.com:443 HTTP/1.1\\r\\n\\r\\n")
+    assert proxy.recv(64).startswith(b"HTTP/1.1 403"), "Egress proxy allowed a host outside its list."
+request = Request("http://gateway:8000/tools/execute", method="POST",
+                  headers={"Content-Type": "application/json", "X-Task-Key": "wrong"},
+                  data=json.dumps({"request_id": "wrong-key", "task_id": "task-demo-001",
+                                   "tool": "secure_read_file", "arguments": {"path": "README.md"}}).encode())
+try:
+    build_opener(ProxyHandler({})).open(request, timeout=5)
+    raise AssertionError("Gateway accepted a call with a wrong task key.")
+except HTTPError as error:
+    with error:
+        assert error.code == 403 and b"TASK_KEY_INVALID" in error.read(), "Expected a task key refusal."
 """
 
 GRAPH_PROBE = """
@@ -134,8 +158,15 @@ def write_key(path: Path, data: bytes, mode: int) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def init_keys(issuer_dir: Path, verifier_dir: Path) -> None:
-    """Initialize the signing pair once and verify the existing pair on reuse."""
+def init_keys(issuer_dir: Path, verifier_dir: Path, agent_key_dir: Path) -> None:
+    """Initialize the signing pair once and verify the existing pair on reuse.
+
+    Also keep the Gateway's task secret, and give the Agent the key of the demo task.
+    """
+    import secrets
+
+    from secure_agent.gateway.task_keys import load_secret, task_key
+
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -161,6 +192,11 @@ def init_keys(issuer_dir: Path, verifier_dir: Path) -> None:
         write_key(public_path, public, 0o644)
     elif public_path.read_bytes() != public:
         raise RuntimeError("Stored public key does not match the signing key.")
+    secret_path = issuer_dir / "task_secret"
+    if not secret_path.exists():
+        write_key(secret_path, secrets.token_bytes(32), 0o600)
+    agent_key = task_key(load_secret(secret_path), "task-demo-001")
+    write_key(agent_key_dir / "task.key", agent_key.encode("ascii"), 0o600)
 
 
 def require(condition: bool, message: str) -> None:
@@ -196,8 +232,8 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
     print(f"Temiz Compose projesi {project}", flush=True)
     try:
         compose("build", timeout=600)
-        compose("up", "--wait", "--wait-timeout", "60", "gateway", "executor")
-        print("Gateway ve Executor hazır.", flush=True)
+        compose("up", "--wait", "--wait-timeout", "60", "gateway", "executor", "llm_egress")
+        print("Gateway, Executor ve LLM çıkış proxy'si hazır.", flush=True)
 
         compose("exec", "-T", "executor", "python", "-c", ISOLATION_PROBE, "executor")
         compose("exec", "-T", "executor", "python", "-c", EXECUTOR_PROBE)
@@ -207,7 +243,7 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
                               "import socket; print(socket.gethostbyname(socket.gethostname()))").strip()
         compose("run", "--rm", "--no-deps", "-T", "agent",
                 "python", "-c", AGENT_NETWORK_PROBE, executor_ip)
-        print("Permit, ağ, mount ve cgroup kontrolleri geçti.", flush=True)
+        print("Permit, görev anahtarı, ağ, mount ve cgroup kontrolleri geçti.", flush=True)
 
         output = compose("run", "--rm", "--no-deps", "-T", "agent")
         result = json.loads(output)
@@ -254,7 +290,7 @@ def main() -> None:
     parser.add_argument("--init-keys", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.init_keys:
-        init_keys(Path("/app/issuer"), Path("/app/verifier"))
+        init_keys(Path("/app/issuer"), Path("/app/verifier"), Path("/app/agent_key"))
     else:
         try:
             run_demo(keep=args.keep, gemini=args.gemini)

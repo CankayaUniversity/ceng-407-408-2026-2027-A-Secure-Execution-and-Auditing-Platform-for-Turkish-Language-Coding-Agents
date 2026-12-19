@@ -14,6 +14,7 @@ def configure_factory(monkeypatch):
     captured = {}
     monkeypatch.setattr(deployment, "PolicyEngine", lambda **kwargs: object())
     monkeypatch.setattr(deployment, "load_ed25519_private_key", lambda path: object())
+    monkeypatch.setattr(deployment, "load_secret", lambda path: b"s" * 32)
 
     def create_app(**kwargs):
         captured.update(kwargs)

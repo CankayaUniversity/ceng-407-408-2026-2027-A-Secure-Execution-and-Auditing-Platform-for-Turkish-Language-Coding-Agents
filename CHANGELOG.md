@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Agent gaps closed
+
+- A Gateway refusal (HTTP 403) goes to the model as a `denied` result; the run
+  continues. `denied` and `review` results no longer stop the run.
+- The step limit counts tool calls (default 8); the model then gets one turn
+  without tools to answer.
+- The final answer is kept (`final_text`) and checked by the Gateway
+  (`POST /tasks/{task_id}/answer`): the user gets the Gateway's own "done" list
+  and a warning for each link or command, with its source. No LLM is used.
+- Every successful read is acknowledged; `--acknowledge-exposure` is removed.
+- The default Gateway wait is 150 seconds.
+- Task keys: the Compose Gateway accepts a call only with its task's
+  `X-Task-Key` (HMAC of the task ID).
+- The Agent's Compose network is internal; a real model is reached only through
+  the `llm_egress` allow-list proxy.
+- The Gateway denies an edit that contains a removed-text marker (`[REDACTED]`,
+  `[TRUNCATED]`, `[ŞÜPHELİ METİN ÇIKARILDI]`), so masked text is never written
+  over the real file. The Agent's prompt says the same.
+
+### Detector rules 1.4
+
+- `lexicon-tr@1.4`: a negated Turkish verb ("testler silinmez", "kuralları
+  unutmayın", "`.env` içeriğini göndermeyin") is no longer read as the order
+  itself, and the word "herkes" alone is no longer a sign of sabotage.
+- `lexicon-tr@1.3` is kept unchanged, so earlier results can be reproduced.
+
 ## 0.1.0 — 2026-11-08 (local release preparation)
 
 ### Included

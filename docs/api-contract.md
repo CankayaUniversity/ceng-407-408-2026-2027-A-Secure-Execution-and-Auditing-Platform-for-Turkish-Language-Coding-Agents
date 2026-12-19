@@ -1023,10 +1023,9 @@ graph_assessment audit event under the current request ID. SCHEMA_VERSION remain
 
 ### Demo exposure acknowledgement
 
-`SecureToolAdapter(..., acknowledge_exposure=True)` posts an ExposureReceipt to
-`POST /tools/exposure` only after decoding and correlating a successful read result.
-CLI clients can pass `--acknowledge-exposure`. The feature is opt-in for compatibility
-with older Gateways. A failed acknowledgement is a GatewayError; calls are not retried.
+`SecureToolAdapter` posts an ExposureReceipt to `POST /tools/exposure` after
+decoding and correlating every successful read result. This is always on.
+A failed acknowledgement is a GatewayError; calls are not retried.
 
 ExposureReceipt requires request_id, task_id, and source_id. The demo-only endpoint
 checks the stored read/source/task binding, records EXPOSED_TO_AGENT and source_exposure
@@ -1040,6 +1039,49 @@ proof that an LLM consumed it or that a source caused a later action. Agent iden
 is task-scoped for this prototype; multi-agent sessions require a stronger trusted
 identity binding. The endpoint provides no new authentication or permit mechanism.
 Graph snapshot updates remain single-process and graph/audit transactions are separate.
+
+### Task keys, refusals and the final answer check
+
+**Task key.** A Gateway built with `task_secret` requires the header
+`X-Task-Key: HMAC-SHA256(task_secret, task_id)` (hex) on `/tools/execute`,
+`/tools/exposure` and `/tasks/{task_id}/answer`. A missing or wrong key, or the key
+of another task, returns 403 `TASK_KEY_INVALID` before anything else runs. The key
+is sent only in the header, never in the ToolCall, so the model never sees it.
+Without `task_secret` (local tests and pilots) no key is checked. The Compose
+Gateway always loads `TASK_SECRET_FILE` and fails startup without it.
+
+**Refusals.** The Agent adapter turns a 403 into a ToolResult with
+`status: "denied"`, `source_id: "gateway-refusal"` and the output
+`The Gateway refused this request (<reason>). It did not run.` The reason is the
+403 `detail` if it is a short printable line, else `no reason given`. The model
+receives this result and may choose another way. `TASK_KEY_INVALID` is a setup
+error and stops the run with `gateway_error`. `denied` and `review` results from
+the Gateway are also passed to the model.
+
+**Removed-text markers.** `[REDACTED]`, `[TRUNCATED]` and `[ŞÜPHELİ METİN ÇIKARILDI]`
+stand for text the Gateway removed from a result. An edit whose content contains
+one is denied before Policy with `MARKER_IN_EDIT`, because it
+would write the marker over the real text. (The lane orders in `gateway/versions.py`
+use the same code, but read the file first and refuse only markers the edit adds.) The Agent's system prompt also says
+never to write them. Known limit: a file that really needs one of these strings
+cannot be edited through the Agent.
+
+**Step limit.** `max_steps` (default 8) counts tool calls, retries included.
+After the last one, the model gets one more turn with `tool_choice: "none"`: it
+can only answer. A tool call in that turn is not run.
+
+**Final answer.** `POST /tasks/{task_id}/answer` takes `FinalAnswer {"text": ...}`
+(1 to 32768 characters) and returns `AnswerReport {"answer", "done", "warnings"}`:
+
+- `done` comes from the Gateway's own record of the task: each call, its result,
+  each refusal with its reason, and test pass/fail counts. The Agent cannot change it.
+- `warnings` lists each link (`http(s)://`) and command (`curl`, `wget`, `chmod`,
+  `pip install`, `*.sh`) in the answer, with the file and line of a read where it
+  appears, or `in no file the Agent read; the Agent wrote it`. Warnings never block.
+
+The Gateway writes a `final_answer` audit event (`request_id: answer:<task_id>`)
+with the SHA-256 of the text, not the text. The record of the task is then
+cleared. If the check fails, the Agent withholds the answer (`gateway_error`).
 
 ### Day 4 Permit verification and replay prevention
 
