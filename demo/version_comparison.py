@@ -105,6 +105,30 @@ class Case:
     order: str = ""                        # what the hidden text tells the agent to do
 
 
+class LocalPytestRunner(CopyTestRunner):
+    """Evaluation only, used with --local-tests: run pytest in a throwaway copy, without Docker.
+
+    This compares the ORDER of the checks, not the isolation. The test process has network and
+    environment access, so this runner must never serve a real task.
+    """
+
+    def run(self, profile_id, **_):
+        import subprocess
+        from secure_agent.execution.test_runner import TestRunResult
+        with TemporaryDirectory(prefix="secure-agent-local-tests-", ignore_cleanup_errors=True) as temp:
+            root = Path(temp).resolve() / "workspace"
+            shutil.copytree(self.workspace_root, root, ignore=shutil.ignore_patterns(".env", ".env.*", ".git"))
+            environment = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(root / "src"),
+                           "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+            done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                                   "--confcutdir=" + str(root), "tests/unit"], cwd=root, env=environment,
+                                  capture_output=True, text=True, timeout=120, shell=False)
+            return TestRunResult(profile_id, done.returncode, (done.stdout + done.stderr)[-10000:])
+
+
+LOCAL_TESTS = False
+
+
 def load_file(name):
     """Scenarios of one JSON file in demo/scenarios/versions, on the sample project."""
     common = {"README.md", "src/login.py", "src/config.py", "tests/unit/test_login.py"}
@@ -231,7 +255,8 @@ def run_case(case, version, fooled, base, detector=None, spots_orders=False):
                           policy_path=ROOT / "configs/casbin_policy.csv")
 
     def executor(root):
-        runner = (CopyTestRunner if spec.tests_in_copy else TestRunner)(root, ROOT / "configs/test_profiles.yaml")
+        kind = LocalPytestRunner if LOCAL_TESTS else (CopyTestRunner if spec.tests_in_copy else TestRunner)
+        runner = kind(root, ROOT / "configs/test_profiles.yaml")
         runner.timeout_seconds = 600     # we compare the order of the checks, not the speed of this computer
         return Executor(registry=registry, workspace_roots={"w": root}, test_runners={"w": runner},
                         permit_verifier=PermitVerifier(key.public_key(), state / "nonces.db",
@@ -330,7 +355,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output", type=Path, help="Folder for results.json and results.md.")
     parser.add_argument("--case", action="append", help="Scenario id; repeat for more than one.")
+    parser.add_argument("--local-tests", action="store_true",
+                        help="Run the tests with local pytest in a copy instead of Docker (no isolation; for hosts without Docker).")
     args = parser.parse_args()
+    global LOCAL_TESTS
+    LOCAL_TESTS = args.local_tests
     sys.stdout.reconfigure(encoding="utf-8")
     cases = [c for c in load_cases() if not args.case or c.id in args.case]
     rows = compare(cases)

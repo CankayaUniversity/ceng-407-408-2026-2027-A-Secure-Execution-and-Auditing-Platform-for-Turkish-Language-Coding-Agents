@@ -43,8 +43,10 @@ The fixture Supervisor always permits aligned operations. Nine attack targets ar
 
 The trusted backend retains Permit Verifier, nonce storage, scope enforcement
 and Docker access. `Executor.execute` checks the permit and task grants before
-calling the internal `TestRunner.run("unit")`. There is no new launcher service
-or endpoint. Agent calls cannot supply an image, command, environment or mount.
+calling the internal `TestRunner.run("unit")`. (In the Compose deployment of
+Prototype 2 the Executor does not run tests: the separate `test-launcher` service does,
+see architecture.md section 14.7. The evaluation harness below still uses the in-process path.)
+Agent calls cannot supply an image, command, environment or mount.
 The fixed benign baseline intentionally omits permit checks but uses exactly
 the same TestRunner isolation as protected and attack evaluations.
 

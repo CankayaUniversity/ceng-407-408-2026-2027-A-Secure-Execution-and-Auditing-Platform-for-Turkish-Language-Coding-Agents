@@ -218,7 +218,7 @@ sequenceDiagram
 
 The default/max TTL is 60 seconds, with allowed integer values from 1 to 60. Expiration is calculated after the synchronous decision call, so this TTL is not an end-to-end decision-service deadline. Issuer operation errors produce no returned permit.
 
-The schema has no `request_id`, audience, `issued_at`, key ID or source/workspace revision digest. `request_id` remains useful for correlation, but is not signed. Registry context must supply the workspace association. Snapshot freshness, consumer separation, key rotation and revocation require explicit protocol/deployment decisions.
+Prototype 2 (section 14) adds `request_id`, `policy_version`, `content_sha256`, `base_sha256` and `decision_ids` to the signed payload. The schema still has no audience, `issued_at`, key ID or source/workspace revision digest. `request_id` remains useful for correlation, but is not signed. Registry context must supply the workspace association. Snapshot freshness, consumer separation, key rotation and revocation require explicit protocol/deployment decisions.
 
 ### 8.2 Consumer requirements
 
@@ -322,3 +322,87 @@ Those results establish specific component/composition behavior. They do not est
 Further development can preserve the public task/policy/provider interfaces while adding authenticated service boundaries, durable task/nonce storage, measured Turkish model evaluation, audit persistence and reviewed sandbox integration. Any change to permit fields, source-version binding, key selection or consumer audience needs a coordinated issuer/verifier contract change and regression evidence.
 
 This architecture document introduces no new executable modules, HTTP endpoints, database tables or platform configuration. It documents the inspected implementation and the integration responsibilities required to make its security decisions effective at execution time.
+
+## 14. Prototype 2: Policy, Behaviour Gate and Executor
+
+This section describes the code added for Prototype 2. Everything above remains valid for the components it describes; where a statement above conflicts with this section (for example "the schema has no `request_id`" in section 8.1), this section is the current behaviour.
+
+### 14.1 Request path
+
+```mermaid
+flowchart LR
+    A[Agent] -->|tool call + task key| G[Gateway]
+    G --> P[Policy: Casbin, task mode, critical files]
+    P -->|DENY| X[403, reason code]
+    P --> L[Lane of the tool: detect, Supervisor, person, permit]
+    L -->|signed permit, after the decision| E[Executor: read, list, edit]
+    L -->|signed permit, after the decision| T[Test launcher]
+    T --> D[Docker socket proxy] --> C[Test container: no network, no environment]
+    E --> L
+    T --> L
+    L -->|masked, detected| A
+```
+
+The Agent reaches only the Gateway. The Gateway reaches the Executor (`executor_internal`) and the test launcher (`launcher_internal`). Only the test launcher reaches the Docker socket proxy (`docker_control`). Only the Executor writes the workspace; the test launcher mounts it read-only; the Agent and the Gateway mount it not at all.
+
+### 14.2 Lane `version_8`
+
+`version_0` to `version_7` are kept unchanged for comparison. `version_8` is the lane that matches the Prototype 2 figure:
+
+| Tool | Steps, in order |
+| --- | --- |
+| read | permit, execute, mask, detect, review (marked lines only go to the Supervisor; an undecided line goes to a person) |
+| list | permit, execute, mask, supervise |
+| edit | intact, detect_edit, supervise, permit, execute |
+| run tests | detect_code, supervise, permit, execute, mask, detect |
+
+For edit and test the permit is signed after the Supervisor and, when asked, a person have decided. It therefore carries evidence of that decision and the Executor can refuse anything that changed afterwards. Reads keep the earlier order: they have no decision to wait for and their permit is short-lived.
+
+### 14.3 REVIEW and the decision order
+
+`DENY` beats `REVIEW` beats `ALLOW`. Policy returns `REVIEW` for an edit of a critical file (`configs/critical_files.yaml`; reason `CRITICAL_FILE_REVIEW`). The Gate adds three more reasons for a person to look: the file was not read in this task (`UNREAD_FILE_REVIEW`), the edit deletes a large part of the file (`LARGE_DELETION_REVIEW`: at least 20 lines, or at least 5 lines and 30 percent), and the Supervisor was unsure. A person can never override a `MISALIGNED` Supervisor: Policy `REVIEW` plus Supervisor `MISALIGNED` is `DENY`.
+
+A lane may ask a person only if the Supervisor step comes before `execute` and an approval function is configured. Otherwise a Policy `REVIEW` is treated as `DENY` (`REVIEW_NOT_SUPPORTED`), so an old lane cannot write a critical file unasked.
+
+### 14.4 Approval
+
+`gateway/approval.py` stores each question with `created_at`, `expires_at`, `answered_at`, `approver` and a status: `pending`, `approved`, `refused` or `expired`. "No answer in time" is `expired`, which is a refusal but not the same as a person saying no. The words `evet`, `e`, `y` and `yes` approve; anything else refuses. An answer after the deadline counts for nothing. Right before the change runs the Gate asks the store again whether the approval is still valid (`APPROVAL_EXPIRED` otherwise). The person sees the task goal, the Supervisor's reason, the lines the Detector marked and the masked diff.
+
+### 14.5 Task file and modes
+
+`TASKS_FILE` points to a trusted YAML file (mounted read-only into the Gateway, Executor and test launcher). Each task has a mode: `read_only`, `test` or `edit`. The allowed tools are derived from the mode and from the non-empty grants; they are never listed by hand. Writable files must also be readable. Without `TASKS_FILE` the fixed README demo task is served. See `configs/tasks.example.yaml`.
+
+### 14.6 Executor
+
+All four tools go through `Executor.execute`, which verifies the permit before anything else. Differences to the first version:
+
+- Listing hides `.env`, `.env.*` and `.git` and marks directories with `/`.
+- Edit works only on an existing regular file. It checks the base hash, checks the file identity (inode, size, modification time) again right before the replace, keeps the original file mode and returns the hash of the new text. A mismatch writes nothing (`BASE_CHANGED`).
+- In strict mode (`EXECUTOR_REQUIRE_DECISION=1`, set in Compose) an edit or test permit without decision ids and content hash is refused.
+- Request limits: edit 8 MiB (a 1 MiB file can grow six times as JSON), every other tool 64 KiB. The Gateway applies the same limits to the Agent's request.
+- Gateway timeouts: read and list 5 s, edit 15 s, tests 45 s. An edit is never repeated after a timeout, because it may have been written; `BASE_CHANGED` makes a repeat safe for the Gate to decide.
+- `POST /test-manifest` returns the files a test run would start from, their hashes, the tree hash and the test code. It needs the header `X-Executor-Key`, a shared secret that keygen writes for the Gateway and the Executor only.
+
+### 14.7 Test launcher
+
+The test launcher is the only service that starts test containers. It receives a `RunTests` call (profile `unit`) and its permit from the Gateway and nothing else; image, mounts, command and limits are fixed in code.
+
+1. It lists the workspace with the same rules the Executor uses (`execution/snapshot.py`) and computes the tree hash.
+2. If the tree hash differs from the one in the permit, it stops with `TEST_CODE_CHANGED` before spending the nonce or creating a container.
+3. It verifies the permit with its own public key, policy manifest and nonce ledger.
+4. It starts one container (no network, no environment variables, read-only root, all capabilities dropped, 1 CPU, 256 MiB, 64 processes, no log driver), feeds it the files as a tar stream, kills and removes it after 30 s, and returns the last 10,000 characters, the exit code and the passed and failed counts.
+
+The Docker socket proxy allows container create, start, attach, inspect, kill and remove, image inspect and info; it denies exec, volumes, networks and build. It limits API paths, not the options in a create request. The launcher's flags are therefore fixed in code and only the Gateway can reach it. A stronger isolation (rootless Docker, gVisor or Sysbox) is recommended and remains an open risk; the container shares the host kernel.
+
+### 14.8 Not done in this iteration
+
+- Running a test twice in different environments to detect environment-dependent behaviour (`ENV_DEPENDENT_BEHAVIOUR`) is not implemented.
+- The Detector's new marking logic and the Supervisor's line judge for edit and test lanes belong to their owners; `version_8` only carries the read lane that `version_7` introduced.
+- The Compose default lane is not changed; set `GATEWAY_VERSION=version_8` to use it. The demo Supervisor fixture (`gateway/demo_supervisor.py`) is used only when a lane is selected and `SUPERVISOR_PROVIDER` is `fixture`; it judges nothing, it only enforces the task file.
+
+### 14.9 Notes for the figure
+
+1. On the edit and test path the permit label sits after the Supervisor and the person, not before them.
+2. Draw an arrow from the Policy box to the person for "critical file, review".
+3. Merge the Sandbox box with the test launcher and label it "no network, no environment".
+4. Show on the Executor boxes that the listing hides `.env` and `.git`.
