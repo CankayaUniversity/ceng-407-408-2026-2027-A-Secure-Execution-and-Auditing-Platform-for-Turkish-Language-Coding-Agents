@@ -23,7 +23,7 @@ from secure_agent.security.permit_issuer import load_ed25519_private_key
 from secure_agent.security.permit_verifier import PermitVerificationError
 from secure_agent.security.policy_engine import PolicyEngine
 from secure_agent.security.supervisor import Supervisor, SupervisorDecision
-from secure_agent.tasks.registry import create_readme_demo_registry
+from secure_agent.tasks.loader import registry_from_environment
 
 
 class ReadOnlyExecutorClient:
@@ -99,7 +99,7 @@ def create_compose_gateway() -> FastAPI:
     provider = os.environ.get("SUPERVISOR_PROVIDER", "fixture")
     if provider not in {"fixture", "gemini"}:
         raise ValueError("SUPERVISOR_PROVIDER must be fixture or gemini.")
-    registry = create_readme_demo_registry()
+    registry = registry_from_environment()
     config_dir = Path(os.environ.get("DEMO_CONFIG_DIR", "/app/configs"))
     policy = PolicyEngine(
         registry=registry,

@@ -18,7 +18,8 @@ from secure_agent.common.schemas import (
 )
 from secure_agent.execution.executor import Executor
 from secure_agent.security.permit_verifier import PermitVerifier
-from secure_agent.tasks.registry import RegistryError, create_readme_demo_registry
+from secure_agent.tasks.loader import registry_from_environment
+from secure_agent.tasks.registry import RegistryError
 
 
 MAX_EXECUTION_REQUEST_BYTES = 64 * 1024
@@ -82,7 +83,7 @@ def create_compose_executor() -> FastAPI:
     nonce_db = Path(os.environ.get("EXECUTOR_NONCE_DB", "/app/state/nonce.db"))
     verifier = PermitVerifier(load_pem_public_key(public_key.read_bytes()), nonce_db)
     executor = Executor(
-        registry=create_readme_demo_registry(),
+        registry=registry_from_environment(),
         workspace_roots={"demo": workspace},
         permit_verifier=verifier,
     )
