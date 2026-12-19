@@ -8,6 +8,7 @@ and process isolation remain deployment responsibilities.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -46,10 +47,16 @@ class Executor:
         workspace_roots: Mapping[str, str | Path],
         test_runners: Mapping[str, TestRunner] | None = None,
         permit_verifier: PermitVerifier | None = None,
+        require_decision: bool = False,
     ) -> None:
-        """Initialize workspace resources from trusted backend inputs."""
+        """Initialize workspace resources from trusted backend inputs.
+
+        require_decision is the strict mode: EDIT and TEST permits must carry
+        decision ids and content hashes (EXECUTOR_REQUIRE_DECISION=1).
+        """
         self._registry = registry
         self._permit_verifier = permit_verifier
+        self._require_decision = require_decision
 
         # Resolve trusted workspace roots before dispatching operations.
         self._filesystems = {
@@ -82,7 +89,10 @@ class Executor:
         call = parse_tool_call(payload)
         if self._permit_verifier is None or permit is None:
             raise ExecutionDenied("Execution requires a verified permit.")
-        self._permit_verifier.verify_and_consume(call, permit)
+        content_sha256, base_sha256 = self._own_hashes(call)
+        self._permit_verifier.verify_and_consume(
+            call, permit, content_sha256=content_sha256, base_sha256=base_sha256,
+            require_decision=self._require_decision)
         if on_permit_verified is not None:
             on_permit_verified()
 
@@ -153,6 +163,29 @@ class Executor:
             return runner.run(profile_id)
 
         raise ExecutionDenied("Unsupported tool operation.")
+
+    def _own_hashes(self, call) -> tuple[str | None, str | None]:
+        """Hashes the Executor computes itself; the permit must match them.
+
+        Only EDIT has them for now: the new text, and the file as it is now (read only
+        when the scope lets the call edit that file). TEST needs the file-list hash
+        from the test launcher and is not computed here, so a TEST permit that
+        signs a content hash is rejected until it is.
+        """
+        if not isinstance(call, EditFileToolCall):
+            return None, None
+        content = hashlib.sha256(call.arguments.content.encode("utf-8")).hexdigest()
+        base = None
+        try:
+            task = self._registry.get(call.task_id)
+            scope = self._registry.get_scope(call.task_id)
+            filesystem = self._filesystems.get(task.workspace_id)
+            if (call.tool in scope.allowed_tools and filesystem is not None
+                    and call.arguments.path in scope.writable_files):
+                base = filesystem.file_sha256(call.arguments.path)
+        except Exception:       # unreadable or unknown: no base hash, so a signed one cannot match
+            base = None
+        return content, base
 
     def code_for_tests(self, task_id: str) -> dict[str, str]:
         """Test files that a run starts. Only for the Gateway's check, never for the Agent."""

@@ -8,6 +8,7 @@ trusted executor, not by this module.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import stat
@@ -153,6 +154,10 @@ class WorkspaceFileSystem:
 
             finally:
                 os.close(fd)
+
+    def file_sha256(self, path: str) -> str:
+        """SHA-256 of the file's current bytes, read with the same limits as read_file."""
+        return hashlib.sha256(self.read_file(path).encode("utf-8")).hexdigest()
 
     def edit_file(self, path: str, content: str) -> None:
         """Atomically replace an existing regular text file."""

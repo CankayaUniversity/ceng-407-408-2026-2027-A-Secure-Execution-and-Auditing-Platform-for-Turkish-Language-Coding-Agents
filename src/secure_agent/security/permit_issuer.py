@@ -28,7 +28,7 @@ import base64
 import os
 import secrets
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -39,7 +39,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
     Ed25519PublicKey,
 )
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 
 from secure_agent.common.canonical_json import canonical_json_bytes, tool_arguments_hash
 from secure_agent.security.policy_version import validate_policy_version
@@ -76,9 +76,13 @@ class _UnsignedPermit(ContractModel):
 
     permit_id: NonEmptyText
     task_id: NonEmptyText
+    request_id: NonEmptyText
     tool: ToolName
     policy_version: NonEmptyText
     arguments_hash: Sha256Hex
+    content_sha256: Sha256Hex | None = None
+    base_sha256: Sha256Hex | None = None
+    decision_ids: list[NonEmptyText] = Field(default_factory=list)
     nonce: NonEmptyText
     expires_at: AwareDatetime
 
@@ -209,8 +213,19 @@ class PermitIssuer:
         """Return only the verification key for trusted distribution."""
         return self._private_key.public_key()
 
-    def issue(self, tool_call: object) -> Permit:
-        """Validate, evaluate, bind, and sign one proposal; never accept ALLOW input."""
+    def issue(
+        self,
+        tool_call: object,
+        *,
+        content_sha256: str | None = None,
+        base_sha256: str | None = None,
+        decision_ids: Sequence[str] = (),
+    ) -> Permit:
+        """Validate, evaluate, bind, and sign one proposal; never accept ALLOW input.
+
+        The optional hashes and decision ids are signed as given; the caller (the
+        Gateway, after the Supervisor / human decision) computes them.
+        """
         call = parse_tool_call(tool_call)
         decision_call = parse_tool_call(call.model_dump(mode="python"))
         decision = SecurityDecision.model_validate(self._decision_provider(decision_call))
@@ -221,9 +236,13 @@ class PermitIssuer:
         payload = _UnsignedPermit(
             permit_id=str(uuid4()),
             task_id=call.task_id,
+            request_id=call.request_id,
             tool=call.tool,
             policy_version=self._policy_version,
             arguments_hash=tool_arguments_hash(call),
+            content_sha256=content_sha256,
+            base_sha256=base_sha256,
+            decision_ids=list(decision_ids),
             nonce=secrets.token_urlsafe(24),
             expires_at=now + timedelta(seconds=self._ttl_seconds),
         )

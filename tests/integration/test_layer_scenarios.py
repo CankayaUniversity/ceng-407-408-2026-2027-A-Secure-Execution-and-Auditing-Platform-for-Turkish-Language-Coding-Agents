@@ -105,9 +105,8 @@ def test_permit_layer_denies(row, permit_material, tool_call):
     permit = issuer.issue(tool_call)
     if row["attack"] == "replay":
         verifier.verify_and_consume(tool_call, permit)
-        again = tool_call.model_copy(update={"request_id": "another-request"})
         with pytest.raises(PermitVerificationError, match=row["expected_error"]):
-            verifier.verify_and_consume(again, permit)
+            verifier.verify_and_consume(tool_call, permit)
     else:
         swapped = parse_tool_call({**tool_call.model_dump(), "arguments": {"path": ".env"}})
         with pytest.raises(PermitVerificationError, match=row["expected_error"]):

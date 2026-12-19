@@ -100,5 +100,6 @@ def create_compose_executor() -> FastAPI:
         registry=registry,
         workspace_roots={"demo": workspace},
         permit_verifier=verifier,
+        require_decision=os.environ.get("EXECUTOR_REQUIRE_DECISION") == "1",
     )
     return create_executor_app(executor)

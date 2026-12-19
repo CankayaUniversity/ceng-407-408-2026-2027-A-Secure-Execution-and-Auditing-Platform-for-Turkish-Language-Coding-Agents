@@ -51,9 +51,8 @@ def signed_edit(tmp_path, monkeypatch, permit_material, edit_call):
 def test_replayed_permit_dispatches_only_once(edit_call, signed_edit):
     executor, permit, edit_file, _ = signed_edit
     executor.execute(edit_call, permit=permit)
-    retry = edit_call.model_copy(update={"request_id": "edit-retry"})
     with pytest.raises(PermitVerificationError, match="already used"):
-        executor.execute(retry, permit=permit)
+        executor.execute(edit_call, permit=permit)
     edit_file.assert_called_once_with("notes.txt", "Approved text")
 
 

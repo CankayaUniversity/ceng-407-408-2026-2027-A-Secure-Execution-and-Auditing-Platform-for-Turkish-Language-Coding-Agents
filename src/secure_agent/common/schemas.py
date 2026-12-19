@@ -233,13 +233,22 @@ class Permit(ContractModel):
 
     policy_version is required and signed. Legacy permits without a version are
     rejected; it is a deployment activation identity, not SCHEMA_VERSION.
+
+    request_id binds the permit to one request. content_sha256 (EDIT: the new
+    text; TEST: the file-list hash), base_sha256 (EDIT: the file before the edit)
+    and decision_ids (audit event ids of the Supervisor / human decision) are
+    signed too. They are empty for READ and LIST permits.
     """
 
     permit_id: NonEmptyText
     task_id: NonEmptyText
+    request_id: NonEmptyText
     tool: ToolName
     policy_version: NonEmptyText
     arguments_hash: Sha256Hex
+    content_sha256: Sha256Hex | None = None
+    base_sha256: Sha256Hex | None = None
+    decision_ids: list[NonEmptyText] = Field(default_factory=list)
     nonce: NonEmptyText
     expires_at: AwareDatetime
     signature: Ed25519Signature

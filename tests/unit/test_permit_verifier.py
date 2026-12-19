@@ -16,9 +16,8 @@ def test_replay_is_rejected_after_reopening_ledger(tmp_path, permit_material, to
     permit = issuer.issue(tool_call)
     verifier.verify_and_consume(tool_call, permit)
     reopened = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db", policy_version="test-policy-v1")
-    repeated_call = tool_call.model_copy(update={"request_id": "different-request-id"})
     with pytest.raises(PermitVerificationError, match="already used"):
-        reopened.verify_and_consume(repeated_call, permit)
+        reopened.verify_and_consume(tool_call, permit)
 
 
 @pytest.mark.parametrize("change", ["task", "tool", "arguments", "signature", "key"])
