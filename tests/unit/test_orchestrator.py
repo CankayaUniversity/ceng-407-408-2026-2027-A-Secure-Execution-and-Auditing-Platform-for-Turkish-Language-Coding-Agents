@@ -123,3 +123,16 @@ def test_edit_without_marker_goes_to_policy(audit_logger):
     policy.evaluate.return_value = SecurityDecision(decision="DENY", reason_code="POLICY_DENIED")
     assert SecurityOrchestrator(policy, Mock(), audit_logger).evaluate(call).reason_code == "POLICY_DENIED"
     policy.evaluate.assert_called_once()
+
+
+@pytest.mark.parametrize("path, content, reason", [
+    ("src/a.py", '\\"\\"\\"Doc.\\"\\"\\"\n', "PYTHON_SYNTAX_ERROR line 1"),
+    ("src/a.py", "x = 1\ndef f(:\n", "PYTHON_SYNTAX_ERROR line 2"),
+    ("src/a.py", "\ufeff# Türkçe\nx = 1\n", None),
+    ("src/a.py", "", None),
+    ("notes.md", "def f(:\n", None),
+])
+def test_python_syntax_refusal(path, content, reason):
+    from secure_agent.gateway.orchestrator import python_syntax_refusal
+
+    assert python_syntax_refusal(path, content) == reason

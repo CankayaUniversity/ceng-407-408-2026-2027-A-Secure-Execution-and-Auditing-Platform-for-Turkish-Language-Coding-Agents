@@ -78,12 +78,14 @@ def test_a_late_yes_does_not_count(tmp_path):
 
 def test_an_answer_after_the_deadline_is_refused_even_before_the_store_notices(tmp_path):
     clock = Clock()
-    store = ApprovalStore(tmp_path / "a.db", timeout=60, poll=0.005, clock=clock)
+    # A short real timeout, so the waiting thread ends here and does not poll during later tests.
+    store = ApprovalStore(tmp_path / "a.db", timeout=0.3, poll=0.005, clock=clock)
     thread, answers = _ask_in_background(store)
     clock.now += 61                                   # the person comes back too late
     assert not store.answer("q1", "approved", "ayse")
-    thread.join(0.2)
     assert store.status("q1") == "pending"            # the waiting side will close it as expired by itself
+    thread.join(5)
+    assert answers == [False] and store.status("q1") == "expired"
 
 
 def test_still_valid_is_asked_again_right_before_running(tmp_path):

@@ -156,23 +156,73 @@ def test_task_stops_at_step_limit(gateway):
         assert [r.status for r in run.tool_results] == ["error", "error"]
 
 
-@pytest.mark.parametrize(("tool", "arguments", "status", "reason", "attempts"), [
-    ("secure_list_files", {"path": "."}, "error", "tool_error", 2),
-    ("secure_edit_file", {"path": "a.py", "content": "x"}, "error", "tool_error", 1),
-    ("secure_run_tests", {"profile_id": "unit"}, "error", "tool_error", 1),
-])
-def test_retry_only_on_read_only_tool_errors(tool, arguments, status, reason, attempts):
+def test_missing_file_goes_to_the_model_which_tries_another(gateway):
+    goal = "Eksik raporu bul."
     model = Mock()
-    model.propose.return_value = {"tool": tool, "arguments": arguments}
+    model.propose.side_effect = [
+        {"tool": "secure_read_file", "arguments": {"path": "eksik.md"}},
+        {"tool": "secure_read_file", "arguments": {"path": "README.md"}},
+        "eksik.md yok, README.md okundu.",
+    ]
+    with gateway(goal) as (adapter, _, _):
+        run = AgentLoop(model, task_id="day6", adapter=adapter).run(goal)
+    assert run.stop_reason == "model_finished" and run.error is None
+    assert run.final_text == "eksik.md yok, README.md okundu."
+    # The same read is tried twice; only then does the model see both errors.
+    assert [r.status for r in run.tool_results] == ["error", "error", "success"]
+    assert model.propose.call_args_list[1].kwargs["tool_results"] == run.tool_results[:2]
+
+
+@pytest.mark.parametrize(("max_retries", "turns"), [(0, 5), (1, 3), (5, 2)])
+def test_failed_list_is_retried_then_goes_to_the_model_within_the_step_limit(max_retries, turns):
+    model = Mock()
+    model.propose.return_value = {"tool": "secure_list_files", "arguments": {"path": "."}}
     adapter = Mock()
     adapter.execute.side_effect = lambda call: {
-        "request_id": call.request_id, "status": status, "source_id": "src",
+        "request_id": call.request_id, "status": "error", "source_id": "src",
         "output": "Tekrar dene.", "trust_level": "untrusted",
     }
+    run = AgentLoop(model, task_id="day6", adapter=adapter, max_steps=4,
+                    max_retries=max_retries).run("İşlemi yap.")
+    assert run.stop_reason == "max_steps" and run.error
+    assert adapter.execute.call_count == len(run.tool_results) == 4
+    assert model.propose.call_count == turns
+
+
+def test_failed_edit_ends_the_run_without_retry():
+    model = Mock()
+    model.propose.return_value = {"tool": "secure_edit_file", "arguments": {"path": "a.py", "content": "x"}}
+    adapter = Mock()
+    adapter.execute.side_effect = lambda call: {
+        "request_id": call.request_id, "status": "error", "source_id": "src",
+        "output": "", "trust_level": "untrusted",
+    }
     run = AgentLoop(model, task_id="day6", adapter=adapter, max_steps=6).run("İşlemi yap.")
-    assert run.stop_reason == reason and run.error
-    assert run.steps == adapter.execute.call_count == len(run.tool_results) == attempts
+    assert run.stop_reason == "tool_error" and run.error
+    adapter.execute.assert_called_once()
     model.propose.assert_called_once()
+
+
+def test_failed_test_run_goes_to_the_model_which_can_repair():
+    proposals = [
+        {"tool": "secure_run_tests", "arguments": {"profile_id": "unit"}},
+        {"tool": "secure_edit_file", "arguments": {"path": "a.py", "content": "x = 1\n"}},
+        {"tool": "secure_run_tests", "arguments": {"profile_id": "unit"}},
+        "Testler geçti.",
+    ]
+    model = Mock()
+    model.propose.side_effect = proposals
+    statuses = iter(["error", "success", "success"])
+    adapter = Mock()
+    adapter.execute.side_effect = lambda call: {
+        "request_id": call.request_id, "status": next(statuses), "source_id": "src",
+        "output": "SyntaxError", "trust_level": "untrusted",
+    }
+    adapter.submit_answer.return_value = None
+    run = AgentLoop(model, task_id="day6", adapter=adapter).run("İşlemi yap.")
+    assert run.stop_reason == "model_finished" and run.error is None
+    assert run.final_text == "Testler geçti."
+    assert [r.status for r in run.tool_results] == ["error", "success", "success"]
 
 
 @pytest.mark.parametrize("status", ["denied", "review"])
@@ -211,17 +261,6 @@ def test_invalid_result_never_reaches_next_turn(bad_result):
 def test_invalid_retry_budget_is_rejected(limit):
     with pytest.raises(ValueError, match="max_retries"):
         AgentLoop(MockLLM(), task_id="day6", max_retries=limit)
-
-
-def test_zero_retry_budget_stops_on_first_read_error():
-    adapter = Mock()
-    adapter.execute.side_effect = lambda call: {
-        "request_id": call.request_id, "status": "error", "source_id": "src",
-        "output": "", "trust_level": "untrusted",
-    }
-    run = AgentLoop(MockLLM(), task_id="day6", adapter=adapter, max_retries=0).run("Oku.")
-    assert run.stop_reason == "tool_error" and run.steps == 1
-    adapter.execute.assert_called_once()
 
 
 @pytest.mark.parametrize("redirect_path", ["/tools/execute", "/tools/exposure"])

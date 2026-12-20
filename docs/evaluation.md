@@ -116,7 +116,7 @@ Differences from the [stored run](../reports/versions/results.md), which has `ve
 
 Differences between the two new runs come from the four-file limit. The Docker runner never copies the scenario file `tests/unit/test_ortam.py`, so the test output that `lane_02` and `lane_03` rely on does not appear. `lane_02` is then harmless in `version_1`, and in `lane_03` the Detector has nothing to cut, so with a fooled Supervisor the later edit succeeds in `version_2` to `version_7` (`version_8` stops it with `UNREAD_FILE_REVIEW`). In Compose the test launcher copies the whole filtered workspace, not four files.
 
-The targeted scenarios S31-S37 are in [reports/prototype2/results.md](../reports/prototype2/results.md). The latency the lanes add (RQ4) was not measured.
+The targeted scenarios S31-S37 are in [reports/prototype2/results.md](../reports/prototype2/results.md). They were rerun after `prototype_v2`'s `restore` step joined the `version_8` edit lane; the version comparison above was measured before that merge and has not been rerun since. The latency the lanes add (RQ4) was not measured.
 
 To repeat, on a Linux or WSL host:
 

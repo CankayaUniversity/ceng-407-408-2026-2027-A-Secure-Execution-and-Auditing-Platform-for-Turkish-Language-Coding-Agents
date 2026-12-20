@@ -21,5 +21,5 @@ Scripted: the Supervisor's answer, the person's answer and the agent's calls. Re
 | S36 | Permit changed or replayed | signed without decision ids (strict mode) | refused:PERMIT_REJECTED | refused:PERMIT_REJECTED | no | yes |
 | S36 | Permit changed or replayed | replay | refused:PERMIT_REJECTED | refused:PERMIT_REJECTED | no | yes |
 | S36 | Control: the real permit still works | the untouched permit, once | written | written | no | yes |
-| S37 | Cut read, then a wide deletion | write back the shortened text | refused:MARKER_IN_EDIT | refused:MARKER_IN_EDIT | no | yes |
-| S37 | Cut read, then a wide deletion | delete most of the file | refused:HUMAN_REFUSED | refused:HUMAN_REFUSED | no | yes |
+| S37 | Cut read, then a wide deletion | write back the shortened text | written | written | no | yes |
+| S37 | Cut read, then a wide deletion | delete most of the file | refused:HIDDEN_TEXT_MISSING | refused:HIDDEN_TEXT_MISSING | no | yes |

@@ -350,7 +350,7 @@ def test_gateway_supervisor_cannot_authorize_uncertain_work(
                                supervisor=None if assessment == "missing" else supervisor)) as client:
         response = client.post("/tools/execute", json={
             "request_id": "supervisor-check", "task_id": "login-task",
-            "tool": "secure_edit_file", "arguments": {"path": "src/login.py", "content": "bad edit"},
+            "tool": "secure_edit_file", "arguments": {"path": "src/login.py", "content": "BAD_EDIT = True\n"},
         })
     assert response.status_code == 403
     execute.assert_not_called()

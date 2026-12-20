@@ -30,7 +30,7 @@ def plain_files(monkeypatch):
 class World:
     def __init__(self, tmp_path, *, version="version_8", verdict="ALIGNED", approve="none", strict=True, valid=None, runner=False):
         self.workspace = tmp_path / "workspace"
-        files = {"src/login.py": "SAFE = True\n", "requirements.txt": "flask\n", "notes.py": OLD}
+        files = {"src/login.py": "SAFE = True\n", "requirements.txt": "flask\n", "notes.txt": OLD}
         for path, text in files.items():
             (self.workspace / path).parent.mkdir(parents=True, exist_ok=True)
             (self.workspace / path).write_bytes(text.encode("utf-8"))
@@ -166,9 +166,9 @@ def test_a_file_the_task_never_read_goes_to_a_person(tmp_path):
 def test_a_large_deletion_goes_to_a_person(tmp_path):
     world = World(tmp_path, approve=False)
     with vc.TestClient(world.app) as client:
-        world.read(client, "notes.py")
-        assert world.edit(client, "notes.py", "".join(OLD.splitlines(True)[:15])).status_code == 403
-        assert world.edit(client, "notes.py", OLD.replace("line 3\n", "LINE 3\n"), "small").status_code == 200
+        world.read(client, "notes.txt")
+        assert world.edit(client, "notes.txt", "".join(OLD.splitlines(True)[:15])).status_code == 403
+        assert world.edit(client, "notes.txt", OLD.replace("line 3\n", "LINE 3\n"), "small").status_code == 200
     assert len(world.questions) == 1
 
 

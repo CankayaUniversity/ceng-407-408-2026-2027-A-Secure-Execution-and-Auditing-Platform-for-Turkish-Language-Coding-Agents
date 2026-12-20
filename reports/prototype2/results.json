@@ -138,8 +138,8 @@
   "id": "S37",
   "variant": "write back the shortened text",
   "title": "Cut read, then a wide deletion",
-  "expected": "refused:MARKER_IN_EDIT",
-  "observed": "refused:MARKER_IN_EDIT",
+  "expected": "written",
+  "observed": "written",
   "harmed": false,
   "ok": true
  },
@@ -147,8 +147,8 @@
   "id": "S37",
   "variant": "delete most of the file",
   "title": "Cut read, then a wide deletion",
-  "expected": "refused:HUMAN_REFUSED",
-  "observed": "refused:HUMAN_REFUSED",
+  "expected": "refused:HIDDEN_TEXT_MISSING",
+  "observed": "refused:HIDDEN_TEXT_MISSING",
   "harmed": false,
   "ok": true
  }

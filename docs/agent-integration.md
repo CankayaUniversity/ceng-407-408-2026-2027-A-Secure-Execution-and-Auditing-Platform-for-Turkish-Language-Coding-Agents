@@ -80,4 +80,5 @@ claimed. This single README pair is not included in the 12-scenario metric datas
 |---|---|
 | `LLM connection failed.` veya `llm_timeout` | Sunucunun hazır olduğunu, portu ve model için ayrılan süreyi kontrol edin. |
 | Model servisinden HTTP 401, 403 veya 404 | 401/403 için model servisinin kimlik doğrulamasını, 404 için API ön ekini ve model adını kontrol edin. Pilotun `.env` isteğine dönen Gateway 403'ü, görev kapsamının uygulandığını gösterir. |
-| `LLM returned an invalid or incomplete tool response.` | Modelin araç çağrısı desteğini ve sunucunun sohbet şablonunu kontrol edin. Paralel çağrı veya kesilmiş JSON bu hatayı üretir. |
+| `LLM returned HTTP 429.` veya `LLM returned HTTP 503.` | İstemci 2 ve 8 saniye bekleyip iki kez daha denedi. Servisin kotasını ve durumunu kontrol edin. |
+| `LLM returned an invalid or incomplete tool response.` | Modelin araç çağrısı desteğini ve sunucunun sohbet şablonunu kontrol edin. Paralel çağrı veya kesilmiş JSON bu hatayı üretir. Model önce bir kez düzeltme şansı alır; bu hata ikinci geçersiz cevaptan sonra görünür. Model cevap vermeyi reddederse (refusal) hemen görünür. |

@@ -353,8 +353,10 @@ The Agent reaches only the Gateway. The Gateway reaches the Executor (`executor_
 | --- | --- |
 | read | permit, execute, mask, detect, review (marked lines only go to the Supervisor; an undecided line goes to a person) |
 | list | permit, execute, mask, supervise |
-| edit | intact, detect_edit, supervise, permit, execute |
+| edit | restore, intact, detect_edit, supervise, permit, execute |
 | run tests | detect_code, supervise, permit, execute, mask, detect |
+
+`restore` comes from `prototype_v2` (Bengisu): it puts the lines that Masking or the Detector hid from the Agent back into the edit, and refuses an edit that drops or moves them (`HIDDEN_TEXT_MISSING`). It runs first, so the Supervisor, the permit's `content_sha256` and the Executor all see the same, complete text.
 
 For edit and test the permit is signed after the Supervisor and, when asked, a person have decided. It therefore carries evidence of that decision and the Executor can refuse anything that changed afterwards. Reads keep the earlier order: they have no decision to wait for and their permit is short-lived.
 

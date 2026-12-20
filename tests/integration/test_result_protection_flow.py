@@ -116,7 +116,7 @@ def read_with_agent(url, model=None):
     return AgentLoop(
         model if model is not None else MockLLM(),
         task_id="readme-task",
-        adapter=SecureToolAdapter(url, acknowledge_exposure=True),
+        adapter=SecureToolAdapter(url),
     ).run("README.md dosyasını oku.")
 
 
@@ -239,7 +239,7 @@ def test_protection_failure_stops_result_logging_and_delivery(
 ):
     _, database, graph_database, url = protected_gateway
 
-    def fail_protection(result):
+    def fail_protection(result, **kwargs):
         raise ValueError("Synthetic failure: " + SECRET)
 
     monkeypatch.setattr(

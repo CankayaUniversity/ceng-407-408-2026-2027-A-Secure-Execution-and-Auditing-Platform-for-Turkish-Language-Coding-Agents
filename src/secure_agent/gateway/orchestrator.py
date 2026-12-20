@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,19 @@ if TYPE_CHECKING:
 # The last one is the injection Detector's marker. gateway/versions.py has the same
 # rule, but it reads the file first and refuses only markers the edit adds.
 REMOVED_TEXT_MARKERS = (REDACTED, TRUNCATION_MARKER.strip(), MARKER)
+
+
+def python_syntax_refusal(path: str, content: str) -> str | None:
+    """Reason code if a .py edit is not valid Python. The code is parsed, never run."""
+    if not path.lower().endswith(".py"):
+        return None
+    try:
+        ast.parse(content.removeprefix("\ufeff"))
+    except SyntaxError as error:
+        return f"PYTHON_SYNTAX_ERROR line {error.lineno or 1}"
+    except (ValueError, RecursionError, MemoryError):
+        return "PYTHON_SYNTAX_ERROR"
+    return None
 
 
 class SecurityOrchestrator:
@@ -68,6 +82,13 @@ class SecurityOrchestrator:
             )
 
         self.audit_logger.log_security_decision(call, policy)
+
+        if policy.decision == "ALLOW" and isinstance(call, EditFileToolCall):
+            reason = python_syntax_refusal(call.arguments.path, call.arguments.content)
+            if reason is not None:
+                decision = SecurityDecision(decision="DENY", reason_code=reason)
+                self.audit_logger.log_security_decision(call, decision, event_type="security_decision")
+                return decision
 
         graph = None
         assessment = None
@@ -124,7 +145,8 @@ class SecurityOrchestrator:
         if result.request_id != call.request_id:
             raise ValueError("Tool result request ID does not match.")
 
-        protected = protect_tool_result(result, known_secrets=configured_secrets())
+        protected = protect_tool_result(
+            result, known_secrets=configured_secrets(), path=getattr(call.arguments, "path", None))
 
         if isinstance(call, ReadFileToolCall) and protected.status == "success":
             if provenance_recorder is None:
