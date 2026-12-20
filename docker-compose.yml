@@ -169,8 +169,6 @@ services:
         condition: service_completed_successfully
       docker-proxy:
         condition: service_started
-      test-image:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/health', timeout=2).close()"]
       interval: 2s
@@ -223,16 +221,6 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
       - docker_control
-    restart: "no"
-
-  # Builds the image the test containers use, on the host Docker, so the launcher never pulls or builds.
-  test-image:
-    build:
-      context: .
-      dockerfile: docker/test-runner.Dockerfile
-    image: secure-agent-unit-tests:local
-    entrypoint: ["python", "-c", "pass"]
-    network_mode: none
     restart: "no"
 
 networks:

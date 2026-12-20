@@ -142,3 +142,10 @@ def test_the_behaviour_gate_root_is_read_only():
 def test_the_launcher_passes_the_test_runtime_through():
     launcher = _compose()["services"]["test-launcher"]
     assert launcher["environment"]["TEST_CONTAINER_RUNTIME"] == "${TEST_CONTAINER_RUNTIME:-}"
+
+
+def test_the_test_image_is_built_outside_compose():
+    """secure-agent-unit-tests:local comes from `docker build`, not from a Compose service."""
+    services = _compose()["services"]
+    assert "test-image" not in services
+    assert "test-image" not in (services["test-launcher"].get("depends_on") or {})

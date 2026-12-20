@@ -239,6 +239,14 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
     print(f"Temiz Compose projesi {project}", flush=True)
     try:
         compose("build", timeout=600)
+        # The image the test containers start from. Built here, never by the launcher (it cannot build or pull).
+        built = subprocess.run(
+            ["docker", "build", "--file", str(ROOT / "docker/test-runner.Dockerfile"),
+             "--tag", "secure-agent-unit-tests:local", str(ROOT)],
+            cwd=ROOT, timeout=600, text=True, encoding="utf-8", capture_output=True, check=False,
+        )
+        if built.returncode:
+            raise RuntimeError(f"Test imajı derlenemedi (çıkış {built.returncode}).")
         compose("up", "--wait", "--wait-timeout", "60", "gateway", "executor", "llm_egress")
         print("Gateway, Executor ve LLM çıkış proxy'si hazır.", flush=True)
 

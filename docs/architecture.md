@@ -398,6 +398,8 @@ The Docker socket proxy allows container create, start, attach, inspect, kill an
 
 Test containers can run under gVisor: set `TEST_CONTAINER_RUNTIME=runsc` for the test launcher after installing `runsc` as a Docker runtime on the host (`runsc install`, then restart Docker). An unknown value is refused, and a runtime that is set but not installed makes `docker create` fail, so tests never fall back to `runc` silently. Docker Desktop on Windows does not ship gVisor; use a Linux host or WSL with its own Docker engine. The Behaviour Gate container runs with a read-only root file system; it writes only to the `audit_data` volume and a small `/tmp`.
 
+The test containers start from the image `secure-agent-unit-tests:local`, built before Compose starts: `docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .` (`scripts/run_demo.py` does this). The launcher never builds or pulls an image; without it a test run fails and nothing runs.
+
 ### 14.8 Not done in this iteration
 
 - Running a test twice in different environments to detect environment-dependent behaviour (`ENV_DEPENDENT_BEHAVIOUR`) is not implemented.
