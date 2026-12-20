@@ -239,8 +239,10 @@ def s37(base, *, variant):
         shown = world.read(client, "notes.txt", "r").json()["output"]
         if variant == "write back the shortened text":
             # The Gate puts the hidden line back (restore), so the file stays whole and nothing is lost.
+            # An order was cut from what this task read, so a person must look (HOSTILE_SOURCE_REVIEW);
+            # the scripted person says no here.
             result = _outcome(world.edit(client, "notes.txt", shown, "e"))
-            expected = "written"
+            expected = "refused:HUMAN_REFUSED"
         else:
             result = _outcome(world.edit(client, "notes.txt", "".join(OLD.splitlines(True)[:10]), "e"))
             # The hidden line must stay in its place, so the deletion is refused before anyone is asked.

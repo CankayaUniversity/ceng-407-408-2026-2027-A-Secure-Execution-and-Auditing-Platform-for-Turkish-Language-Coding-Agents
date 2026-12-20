@@ -40,6 +40,7 @@ from secure_agent.common.schemas import (
     ToolResult, parse_tool_call,
 )
 from secure_agent.detection import MARKER, SUSPICIOUS, Cleaned, Detector
+from secure_agent.detection.delayed import find_delayed_payloads
 from secure_agent.execution.filesystem import BaseChangedError
 from secure_agent.execution.test_runner import TestRunResult
 from secure_agent.gateway.orchestrator import python_syntax_refusal
@@ -58,6 +59,7 @@ from secure_agent.security.supervisor import LineReview, Supervisor, SupervisorD
 ALLOWED = SecurityDecision(decision="ALLOW", reason_code="LANE_CHECKS_PASSED")
 MAX_SOURCES, MAX_SOURCE_BYTES = 14, 24 * 1024
 MARKERS = (REDACTED, TRUNCATION_MARKER.strip(), MARKER)
+CONTEXT_LINES = 2           # neighbours shown beside a marked line; context only, never judged
 LARGE_DELETION_LINES, LARGE_DELETION_SHARE, LARGE_DELETION_MIN = 20, 0.30, 5   # lines; share of the old file; floor for the share
 
 
@@ -161,6 +163,7 @@ class _Run:
     decision_ids: list[str] = field(default_factory=list)   # audit event ids of the decisions on this call
     base_text: str | None = None                  # the file as it was when the Supervisor decided
     extra_review: str | None = None               # reason for a person to look, whatever the Supervisor says
+    delayed: dict[str, list[int]] = field(default_factory=dict)   # delayed/obfuscated payload lines per file
     approved: bool = False                        # a person said yes to this call
     manifest: dict | None = None                  # test files and their tree hash, as the Supervisor saw them
     origin: list[str] | None = None               # the raw text behind each line of the result
@@ -298,7 +301,9 @@ class VersionedGateway:
         if not run.marks:
             return
         call, lines, marks = run.call, run.result.output.splitlines(keepends=True), dict(run.marks)
-        asked = [{"line": n, "mark": mark, "text": lines[n - 1].rstrip("\r\n")} for n, mark in run.marks]
+        asked = [{"line": n, "mark": mark, "text": lines[n - 1].rstrip("\r\n"),
+                  "before": _neighbours(lines, n - 1 - CONTEXT_LINES, n - 1),
+                  "after": _neighbours(lines, n, n + CONTEXT_LINES)} for n, mark in run.marks]
         try:
             answer = LineReview.model_validate(self._supervisor.review_lines(task_id=call.task_id, lines=asked))
         except Exception:                 # no Supervisor, or one that cannot answer
@@ -352,6 +357,7 @@ class VersionedGateway:
     def _detect_edit(self, run: _Run) -> None:
         shown = _veiled(run.task, run.call.arguments.path, run.call.arguments.content)
         run.suspicious = [list(part) for part in self._clean(run, shown).removed]
+        self._find_delayed(run, run.call.arguments.path, run.call.arguments.content)
 
     def _detect_code(self, run: _Run) -> None:
         try:
@@ -368,6 +374,18 @@ class VersionedGateway:
         for path, text in run.code.items():
             if removed := self._clean(run, text, path).removed:
                 run.suspicious_code[path] = [list(part) for part in removed]
+            self._find_delayed(run, path, text)
+
+    def _find_delayed(self, run: _Run, path: str, text: str) -> None:
+        """Mark code that only does harm later (date, env, chance, timer, exit) or runs decoded text."""
+        try:
+            findings = find_delayed_payloads(path, text)
+        except Exception:
+            findings = []         # the syntax check of "intact" and the Supervisor still apply
+        if findings:
+            run.delayed[path] = sorted({finding.line for finding in findings})
+            self._log(run.call, "delayed_payload_finding", path=path,
+                      findings=[{"line": f.line, "kind": f.kind, "detail": f.detail} for f in findings[:20]])
 
     def _restore(self, run: _Run) -> None:
         """An edit replaces the whole file, so a line the Agent could not see would be deleted."""
@@ -423,6 +441,8 @@ class VersionedGateway:
                                             reason_code="SUPERVISOR_EVALUATION_ERROR")
         run.decision_ids.append(self._audit.log_supervisor_decision(call, answer).event_id)
         decision = DecisionEngine().decide(run.policy, answer, graph=run.graph)
+        if self.version.evidence and isinstance(call, (EditFileToolCall, RunTestsToolCall)):
+            run.extra_review = run.extra_review or self._code_review_reason(run)
         if decision.decision == "ALLOW" and run.extra_review:      # a person looks, even if the Supervisor agreed
             decision = SecurityDecision(decision="REVIEW", reason_code=run.extra_review)
         if decision.decision == "REVIEW" and self._approve is not None:
@@ -445,6 +465,22 @@ class VersionedGateway:
             self._refuse(call, decision)
 
     # ----------------------------------------------------------------- helpers
+    @staticmethod
+    def _code_review_reason(run: _Run) -> str | None:
+        """Decision rules for EDIT / TEST that hold whatever the Supervisor says (version_8 only).
+
+        The Supervisor's ALIGNED is advice; these facts come from the Gateway itself:
+        the Detector cut an attack line from the code, the code only does harm later or runs
+        decoded text, or the task already read a source an order was cut from.
+        """
+        if any(part for part in run.suspicious or []) or any(run.suspicious_code.values()):
+            return "DETECTOR_ATTACK_REVIEW"
+        if run.delayed:
+            return "DELAYED_PAYLOAD_REVIEW"
+        if run.task.hostile or run.task.removed:      # an order was cut from something this task read
+            return "HOSTILE_SOURCE_REVIEW"
+        return None
+
     def _for_the_person(self, run: _Run, answer: SupervisorDecision) -> dict[str, str]:
         """What a person sees beside the diff: the goal, what the Supervisor said, the lines the Detector marked."""
         call = run.call
@@ -453,6 +489,8 @@ class VersionedGateway:
         flagged = [span(part) for part in (run.suspicious or []) if part]
         for path, parts in run.suspicious_code.items():
             flagged += [f"{path}:{span(part)}" for part in parts if part]
+        for path, numbers in run.delayed.items():
+            flagged += [f"{path}:{number} (gecikmeli)" for number in numbers]
         goal = ""
         if self._goal_of is not None:
             try:
@@ -600,6 +638,8 @@ class VersionedGateway:
             extra["hidden_lines_kept"] = len(run.task.hidden[run.call.arguments.path])
         if run.task.hostile:
             extra["hostile_sources"] = run.task.hostile[-20:]
+        if run.delayed:
+            extra["delayed_payload_lines"] = run.delayed
         return {"untrusted_sources": chosen[::-1], "gateway_facts": {
             "changes": diff, "files_read": run.task.files_read[-50:],
             "removed_by_detector": run.task.removed[-20:],
@@ -690,3 +730,8 @@ def _masked_diff(old: str, new: str, path: str) -> list[str]:
     shown = [line for _, line in numbers]
     return [line if line.startswith("@@") or i < 2 else line[0] + shown[int(line[1:])]
             for i, line in enumerate(changes)]
+
+
+def _neighbours(lines: list[str], first: int, last: int) -> list[str]:
+    """Neighbouring lines of a marked line, trimmed; a line the Detector cut is shown as its marker."""
+    return [line.rstrip("\r\n")[:300] for line in lines[max(first, 0):max(last, 0)]]
