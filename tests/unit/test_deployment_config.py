@@ -131,3 +131,14 @@ def test_images_agree_on_the_owner_of_shared_volumes():
     executor = (docker / "executor.Dockerfile").read_text(encoding="utf-8")
     assert "chown 10001:10001 /app/verifier" in launcher and "chown 10001:10001 /app/verifier" in executor
     assert "chown 10002:10002 /workspace" in launcher and "--uid 10002" in executor
+
+
+def test_the_behaviour_gate_root_is_read_only():
+    gate = _compose()["services"]["gateway"]
+    assert gate["read_only"] is True
+    assert any(str(m).startswith("audit_data:/app/data") for m in _mounts(gate))
+
+
+def test_the_launcher_passes_the_test_runtime_through():
+    launcher = _compose()["services"]["test-launcher"]
+    assert launcher["environment"]["TEST_CONTAINER_RUNTIME"] == "${TEST_CONTAINER_RUNTIME:-}"

@@ -36,6 +36,20 @@ TEST_IMAGE = "secure-agent-unit-tests:local"
 REQUIRED_FILES = ("src/login.py", "tests/unit/test_login.py")
 OPTIONAL_FILES = ("src/config.py", "tests/unit/test_extended_login.py")
 MAX_CAPTURE_BYTES = 64 * 1024
+# Optional container runtime for the test job. "runsc" (gVisor) puts the job behind a user-space kernel;
+# it must be installed on the Docker host. Unset = Docker's default (runc). Anything else is refused.
+TEST_RUNTIMES = frozenset({"runc", "runsc"})
+
+
+def test_runtime() -> str | None:
+    """The runtime named by TEST_CONTAINER_RUNTIME, or None. A runtime that is set but not installed makes
+    docker create fail, so the test does not run (it never falls back to a weaker runtime)."""
+    value = os.environ.get("TEST_CONTAINER_RUNTIME", "").strip()
+    if not value:
+        return None
+    if value not in TEST_RUNTIMES:
+        raise TestRunnerError("Unsupported test container runtime.")
+    return value
 
 # Only an archive produced by _snapshot reaches this bootstrap. No host mounts,
 # environment variables, platform code, credentials or ledger enter the job.
@@ -154,9 +168,11 @@ class TestRunner:
             image = self._docker("image", "inspect", "--format", "{{.Id}}", TEST_IMAGE).strip()
             if not image.startswith("sha256:") or len(image) != 71:
                 raise TestRunnerError("Invalid test image identity.")
+            runtime = test_runtime()
             create_attempted = True
             self._docker(
                 "create", "--name", name, "--label", "secure-agent.test-job=true",
+                *([f"--runtime={runtime}"] if runtime else []),
                 "--pull=never", "--interactive", "--init", "--network=none",
                 "--read-only", "--user=10002:10002", "--cap-drop=ALL",
                 "--security-opt=no-new-privileges:true", "--cpus=1.0",

@@ -22,6 +22,10 @@ services:
       GATEWAY_VERSION: ${GATEWAY_VERSION:-}
       # TASKS_FILE_ENABLE=1 turns on the task file below; without it the fixed README demo task is served.
       TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
+    # Only the audit, graph and approval databases are written, on the audit_data volume.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
     volumes:
       - audit_data:/app/data
       - issuer_keys:/app/issuer:ro
@@ -174,6 +178,8 @@ services:
       retries: 15
     environment:
       DOCKER_HOST: tcp://docker-proxy:2375
+      # runsc = gVisor for the test containers (install it on the Docker host first). Empty = runc.
+      TEST_CONTAINER_RUNTIME: ${TEST_CONTAINER_RUNTIME:-}
       TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
     volumes:
       - verifier_keys:/app/verifier:ro

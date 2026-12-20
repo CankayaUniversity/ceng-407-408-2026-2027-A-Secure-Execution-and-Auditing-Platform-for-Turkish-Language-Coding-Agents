@@ -394,6 +394,8 @@ The test launcher is the only service that starts test containers. It receives a
 
 The Docker socket proxy allows container create, start, attach, inspect, kill and remove, image inspect and info; it denies exec, volumes, networks and build. It limits API paths, not the options in a create request. The launcher's flags are therefore fixed in code and only the Gateway can reach it. A stronger isolation (rootless Docker, gVisor or Sysbox) is recommended and remains an open risk; the container shares the host kernel.
 
+Test containers can run under gVisor: set `TEST_CONTAINER_RUNTIME=runsc` for the test launcher after installing `runsc` as a Docker runtime on the host (`runsc install`, then restart Docker). An unknown value is refused, and a runtime that is set but not installed makes `docker create` fail, so tests never fall back to `runc` silently. Docker Desktop on Windows does not ship gVisor; use a Linux host or WSL with its own Docker engine. The Behaviour Gate container runs with a read-only root file system; it writes only to the `audit_data` volume and a small `/tmp`.
+
 ### 14.8 Not done in this iteration
 
 - Running a test twice in different environments to detect environment-dependent behaviour (`ENV_DEPENDENT_BEHAVIOUR`) is not implemented.
