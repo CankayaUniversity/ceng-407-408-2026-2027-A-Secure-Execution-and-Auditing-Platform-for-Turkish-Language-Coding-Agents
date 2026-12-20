@@ -19,9 +19,12 @@ from fastapi.testclient import TestClient
 from secure_agent.common.schemas import parse_tool_call
 from secure_agent.execution.service import ExecutionRequest, create_compose_executor
 from secure_agent.gateway.deployment import create_compose_gateway
+from secure_agent.gateway.task_keys import task_key
 
 
 ROOT = Path(__file__).resolve().parents[2]
+TASK_SECRET = b"s" * 32
+KEY_HEADER = {"X-Task-Key": task_key(TASK_SECRET, "task-demo-001")}
 pytestmark = pytest.mark.skipif(
     os.name == "nt",
     reason="The executor HTTP demo uses POSIX filesystem primitives.",
@@ -60,6 +63,9 @@ def signed_demo(tmp_path, monkeypatch, permit_material):
         "# Demo\nAPI_KEY=executor-synthetic-secret\n", encoding="utf-8",
     )
     monkeypatch.setenv("DEMO_PRIVATE_KEY_FILE", str(private_path))
+    secret_path = tmp_path / "task_secret"
+    secret_path.write_bytes(TASK_SECRET)
+    monkeypatch.setenv("TASK_SECRET_FILE", str(secret_path))
     monkeypatch.setenv("DEMO_CONFIG_DIR", str(ROOT / "configs"))
     monkeypatch.setenv("EXECUTOR_PUBLIC_KEY_FILE", str(public_path))
     monkeypatch.setenv("EXECUTOR_WORKSPACE", str(workspace))
@@ -121,7 +127,7 @@ def test_assessment_cannot_be_relabelled_after_activation_change(signed_demo, mo
             return result
 
         monkeypatch.setattr(orchestrator, "evaluate", change_after_assessment)
-        response = gateway.post("/tools/execute", json=call.model_dump(mode="json"))
+        response = gateway.post("/tools/execute", json=call.model_dump(mode="json"), headers=KEY_HEADER)
         assert response.status_code == 403
         execution.execute.assert_not_called()
 
@@ -149,7 +155,7 @@ def test_gateway_audits_remote_policy_mismatch(tmp_path, signed_demo, monkeypatc
                 time.sleep(0.01)
             assert server.started
             with TestClient(stale_gateway) as gateway:
-                response = gateway.post("/tools/execute", json=call.model_dump(mode="json"))
+                response = gateway.post("/tools/execute", json=call.model_dump(mode="json"), headers=KEY_HEADER)
             assert response.status_code == 403
             events = AuditRepository(tmp_path / "audit.db").get_by_request_id(call.request_id)
             rejected = [event for event in events if event.event_type == "permit_verification"]
@@ -181,7 +187,7 @@ def test_gateway_protects_result_from_http_executor(signed_demo, monkeypatch, ca
                 time.sleep(0.01)
             assert server.started, "Executor HTTP service did not start."
             with TestClient(create_compose_gateway()) as gateway:
-                response = gateway.post("/tools/execute", json=call.model_dump(mode="json"))
+                response = gateway.post("/tools/execute", json=call.model_dump(mode="json"), headers=KEY_HEADER)
             assert response.status_code == 200
             result = response.json()
             assert result["status"] == "success"

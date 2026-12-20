@@ -29,7 +29,8 @@ assert not Path("/app/issuer/private.pem").exists(), "Signing key is accessible.
 if role == "agent":
     assert not Path("/workspace").exists(), "Agent has direct workspace access."
 else:
-    assert os.statvfs("/workspace").f_flag & os.ST_RDONLY, "Demo workspace is writable."
+    # The Executor is the only service that writes the workspace (guarded edits).
+    assert os.access("/workspace", os.W_OK), "Executor workspace is not writable."
     assert Path("/workspace/README.md").is_file(), "Demo workspace is not seeded."
 
 cgroups = Path("/sys/fs/cgroup")

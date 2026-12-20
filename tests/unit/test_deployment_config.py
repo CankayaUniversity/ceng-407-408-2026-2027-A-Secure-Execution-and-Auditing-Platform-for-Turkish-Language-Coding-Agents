@@ -112,5 +112,22 @@ def test_the_networks_keep_the_agent_away_from_the_launcher_and_docker():
 
 def test_task_files_are_mounted_read_only_where_they_are_read():
     services = _compose()["services"]
-    for name in ("gateway", "executor", "test-launcher"):
+    switch = services["gateway"]["environment"]["TASKS_FILE"]
+    # keygen writes the policy manifest, which covers the task file.
+    for name in ("keygen", "gateway", "executor", "test-launcher"):
+        assert services[name]["environment"]["TASKS_FILE"] == switch, name
         assert any(str(m).endswith(":/app/configs/tasks.yaml:ro") for m in _mounts(services[name])), name
+
+
+def test_the_lane_can_be_selected_from_the_host_and_is_off_by_default():
+    assert _compose()["services"]["gateway"]["environment"]["GATEWAY_VERSION"] == "${GATEWAY_VERSION:-}"
+
+
+def test_images_agree_on_the_owner_of_shared_volumes():
+    """An empty volume takes the owner of the first image directory it is mounted on."""
+    from pathlib import Path
+    docker = Path(__file__).resolve().parents[2] / "docker"
+    launcher = (docker / "test-launcher.Dockerfile").read_text(encoding="utf-8")
+    executor = (docker / "executor.Dockerfile").read_text(encoding="utf-8")
+    assert "chown 10001:10001 /app/verifier" in launcher and "chown 10001:10001 /app/verifier" in executor
+    assert "chown 10002:10002 /workspace" in launcher and "--uid 10002" in executor

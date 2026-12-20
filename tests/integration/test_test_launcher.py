@@ -278,7 +278,9 @@ def test_tests_have_no_network_no_environment_and_a_read_only_system(rig, tmp_pa
     (rig.workspace / "tests/unit/test_probe.py").write_text(
         "import os, socket, pathlib\n"
         "def test_no_secrets_in_environment():\n"
-        "    assert not [k for k in os.environ if any(w in k for w in ('KEY', 'TOKEN', 'SECRET', 'GEMINI'))]\n"
+        # GPG_KEY is the public id of the Python release key, set by the official base image.
+        "    assert not [k for k in os.environ if k != 'GPG_KEY'\n"
+        "                and any(w in k for w in ('KEY', 'TOKEN', 'SECRET', 'GEMINI'))]\n"
         "def test_no_network():\n"
         "    try:\n        socket.create_connection(('1.1.1.1', 53), timeout=2)\n    except OSError:\n        return\n"
         "    raise AssertionError('network reachable')\n"

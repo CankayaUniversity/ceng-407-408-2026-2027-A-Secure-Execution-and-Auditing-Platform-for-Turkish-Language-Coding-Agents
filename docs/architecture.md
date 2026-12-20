@@ -398,7 +398,7 @@ The Docker socket proxy allows container create, start, attach, inspect, kill an
 
 - Running a test twice in different environments to detect environment-dependent behaviour (`ENV_DEPENDENT_BEHAVIOUR`) is not implemented.
 - The Detector's new marking logic and the Supervisor's line judge for edit and test lanes belong to their owners; `version_8` only carries the read lane that `version_7` introduced.
-- The Compose default lane is not changed; set `GATEWAY_VERSION=version_8` to use it. The demo Supervisor fixture (`gateway/demo_supervisor.py`) is used only when a lane is selected and `SUPERVISOR_PROVIDER` is `fixture`; it judges nothing, it only enforces the task file.
+- The Compose default lane is not changed; set `GATEWAY_VERSION=version_8` to use it. `version_0` to `version_7` sign no decision evidence, so in Compose (strict mode) their edits and test runs are refused. The demo Supervisor fixture (`gateway/demo_supervisor.py`) is used only when a lane is selected and `SUPERVISOR_PROVIDER` is `fixture`; it judges nothing, it only enforces the task file.
 
 ### 14.9 Notes for the figure
 

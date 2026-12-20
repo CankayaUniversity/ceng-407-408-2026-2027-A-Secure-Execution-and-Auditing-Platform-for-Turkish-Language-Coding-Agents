@@ -18,6 +18,8 @@ services:
       retries: 15
     environment:
       TEST_LAUNCHER_URL: http://test-launcher:8002
+      # Empty: the default lane. GATEWAY_VERSION=version_8 selects the Prototype 2 lane (gateway/versions.py).
+      GATEWAY_VERSION: ${GATEWAY_VERSION:-}
       # TASKS_FILE_ENABLE=1 turns on the task file below; without it the fixed README demo task is served.
       TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
     volumes:
@@ -41,10 +43,14 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # The policy manifest covers the task file, so keygen must see the same one as the services.
+    environment:
+      TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
     volumes:
       - issuer_keys:/app/issuer
       - verifier_keys:/app/verifier
       - agent_keys:/app/agent_key
+      - ${TASKS_FILE_HOST:-./configs/tasks.example.yaml}:/app/configs/tasks.yaml:ro
     restart: "no"
 
   agent:

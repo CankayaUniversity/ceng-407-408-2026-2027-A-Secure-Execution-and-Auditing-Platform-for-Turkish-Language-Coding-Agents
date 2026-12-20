@@ -23,9 +23,13 @@ RUN python -m pip install --no-cache-dir \
 # The Docker client only; the daemon is reached over DOCKER_HOST, never through a mounted socket.
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 
+# An empty volume takes the owner of the directory it is first mounted on, so the shared directories have the
+# same owners here as in the keygen (10001) and Executor (10002) images.
 RUN useradd --uid 10003 --create-home --shell /usr/sbin/nologin launcheruser \
     && mkdir -p /app/state /app/verifier /workspace \
-    && chown launcheruser:launcheruser /app/state
+    && chown launcheruser:launcheruser /app/state \
+    && chown 10001:10001 /app/verifier \
+    && chown 10002:10002 /workspace
 
 # Application code and trusted configuration; the workspace is mounted read-only at run time.
 COPY src/ /app/src/

@@ -20,8 +20,11 @@ from typing import Iterator
 DEFAULT_MAX_FILE_BYTES = 1024 * 1024
 DEFAULT_MAX_LIST_ENTRIES = 1000
 
-_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+# The Gateway imports BaseChangedError from here, so the module must load on Windows too. The operations
+# themselves stay POSIX-only: they need dir_fd, which os.open refuses on Windows.
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW
+_FILE_FLAGS = os.O_RDONLY | _NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
 
 
 class UnsafePathError(ValueError):
@@ -223,7 +226,7 @@ class WorkspaceFileSystem:
 
                 temporary_fd = os.open(
                     temporary_name,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW,
                     0o600,
                     dir_fd=directory_fd,
                 )
