@@ -1088,8 +1088,10 @@ corrected file. The code is only parsed, never run. Lane orders without the
 
 **Failed test run.** An `error` result from `secure_run_tests` goes to the model,
 which may repair its edit and run the tests again, or report the failure. It
-counts toward `max_steps`. A failed read or list is retried; a failed edit still
-stops the run with `tool_error`.
+counts toward `max_steps`. A failed read or list is retried (`--max-retries`,
+default 1); if it fails again, for example because the file does not exist, the
+error goes to the model, which may try another path or report it. A failed edit
+still stops the run with `tool_error`.
 
 **Model errors.** A model request has no side effects. After HTTP 429, 500, 502,
 503 or 504 the client asks again, at most twice, after 2 and then 8 seconds. A

@@ -6,6 +6,8 @@
 
 - A Gateway refusal (HTTP 403) goes to the model as a `denied` result; the run
   continues. `denied` and `review` results no longer stop the run.
+- A read or list that still fails after its retry (for example a missing file) goes
+  to the model, which can try another path or answer. It no longer stops the run.
 - The step limit counts tool calls (default 8); the model then gets one turn
   without tools to answer.
 - A busy model service (HTTP 429, 500, 502, 503, 504) is asked again at most twice,

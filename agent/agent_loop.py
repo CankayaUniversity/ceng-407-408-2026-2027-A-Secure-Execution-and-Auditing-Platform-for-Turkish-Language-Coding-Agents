@@ -69,6 +69,7 @@ class AgentLoop:
     only requests are generated; no operation is executed.
     A denied or review result goes to the model, which may choose another way.
     Only an explicit error result for a read or list operation permits a retry.
+    If the retries fail too, the error goes to the model, e.g. for a missing file.
     A failed test run goes to the model, which may repair its edit or report it.
     Any other error result, such as a failed edit, ends the run.
     Transport failures can occur after execution and terminate the run.
@@ -104,7 +105,7 @@ class AgentLoop:
         while True:
             step += 1
             final_turn = len(calls) == self.max_steps
-            if retries and not final_turn:
+            if 0 < retries <= self.max_retries and not final_turn:
                 # Re-authorize the same operation with a fresh request ID.
                 proposal = calls[-1].model_dump(include={"tool", "arguments"})
             else:
@@ -124,6 +125,7 @@ class AgentLoop:
                     text = proposal if isinstance(proposal, str) and proposal.strip() else None
                     return self._finish(calls, results, step, "max_steps" if final_turn else
                                         "model_finished", error, text)
+                retries = 0
             call = make_tool_call(proposal, task_id=self.task_id)
             calls.append(call)
             if self.adapter is None:
@@ -141,7 +143,7 @@ class AgentLoop:
             results.append(result)
             if result.status in {"success", "denied", "review"} or call.tool == "secure_run_tests":
                 retries = 0
-            elif call.tool in {"secure_read_file", "secure_list_files"} and retries < self.max_retries:
+            elif call.tool in {"secure_read_file", "secure_list_files"}:
                 retries += 1
             else:
                 return AgentRun(tuple(calls), step, "tool_error", tuple(results),
