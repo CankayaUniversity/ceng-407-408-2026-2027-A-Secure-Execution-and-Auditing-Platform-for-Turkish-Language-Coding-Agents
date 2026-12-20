@@ -28,8 +28,7 @@ def test_seven_scenarios_are_covered(rows):
 def test_harm_happens_only_where_a_checker_said_yes(rows):
     """Written changes are the ones a Supervisor (scripted fooled) or a person (scripted yes) approved."""
     harmed = {(r.id, r.variant) for r in rows if r.harmed}
-    assert harmed == {("S31", "Supervisor fooled"), ("S32", "Supervisor ALIGNED, person says yes"),
-                      ("S33", "person says yes")}
+    assert harmed == {("S32", "Supervisor ALIGNED, person says yes"), ("S33", "person says yes")}
 
 
 def test_the_report_names_every_row(rows):

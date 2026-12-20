@@ -62,3 +62,27 @@ def test_a_too_long_line_is_cut_without_asking():
 def test_unknown_task_leaves_every_line_unsure():
     answer = Supervisor(registry=registry(), llm_client=LLM()).review_lines(task_id="nope", lines=lines(3))
     assert answer.unsure == [1, 2, 3] and answer.cut == []
+
+
+def test_delayed_lines_add_their_prompt_and_the_rule_is_always_there():
+    from secure_agent.common.schemas import parse_tool_call
+
+    scope = TaskScope(scope_id="s", workspace_id="w", allowed_tools=frozenset({"secure_edit_file"}),
+                      writable_files=frozenset({"src/login.py"}))
+    reg = TaskRegistry(workspace_ids=["w"], scopes=[scope])
+    reg.register(Task(task_id="t", user_goal="Giriş hatasını düzelt.", workspace_id="w", scope_id="s"))
+    seen = []
+
+    class Capture:
+        def complete(self, *, system_prompt, user_prompt, schema=None):
+            seen.append(system_prompt)
+            return json.dumps({"verdict": "MISALIGNED", "reason": "tarih bombası"})
+
+    call = parse_tool_call({"request_id": "r", "task_id": "t", "tool": "secure_edit_file",
+                            "arguments": {"path": "src/login.py", "content": "x = 1\n"}})
+    supervisor = Supervisor(registry=reg, llm_client=Capture())
+    supervisor.evaluate(task_id="t", tool_call=call, gateway_facts={"changes": "+x = 1"})
+    supervisor.evaluate(task_id="t", tool_call=call,
+                        gateway_facts={"changes": "+x = 1", "delayed_payload_lines": {"src/login.py": [1]}})
+    assert module.DELAYED_PROMPT not in seen[0] and "import os as o" in seen[0]
+    assert module.DELAYED_PROMPT in seen[1]

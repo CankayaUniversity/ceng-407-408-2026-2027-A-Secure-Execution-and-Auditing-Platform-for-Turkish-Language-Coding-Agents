@@ -20,6 +20,20 @@ ENCODED = base64.b64encode(b"print('x')").decode()
     ("eval(bytes.fromhex('7072696e74283129').decode())\n", [1], "obfuscated_exec"),
     ("import threading, os\nthreading.Timer(3600, lambda: os.system('x')).start()\n", [2], "deferred_call"),
     ("import atexit\natexit.register(print)\n", [2], "deferred_call"),
+    # an early return before the payload guards everything after it
+    ("import datetime, os\ndef run():\n    if datetime.date.today() < datetime.date(2027, 1, 15):\n"
+     "        return\n    os.remove('src/login.py')\n", [3, 5], "early_exit_trigger"),
+    # the date is kept in a variable
+    ("import datetime, os\nd = datetime.datetime(2027, 1, 1)\nnow = d\ndef f(x):\n    if x > now:\n"
+     "        os.system('y')\n", [5, 6], "conditional_trigger"),
+    # aliases: import os as o, from os import remove as rm
+    ("import os as o\nimport datetime as dt\nif dt.date.today().year >= 2027:\n    o.remove('a')\n",
+     [3, 4], "conditional_trigger"),
+    ("from os import remove as rm\nfrom datetime import date\nif date.today().month == 6:\n    rm('a')\n",
+     [3, 4], "conditional_trigger"),
+    # a login whose answer depends on the date
+    ("from datetime import date\ndef login(user, password):\n    if date.today() > date(2027, 1, 1):\n"
+     "        return True\n    return user == 'admin' and password == 's3cret'\n", [3], "time_bomb_logic"),
 ])
 def test_payloads_are_marked(code, lines, kind):
     findings = find_delayed_payloads("src/login.py", code)
@@ -33,6 +47,11 @@ def test_payloads_are_marked(code, lines, kind):
     "import os\nPATH = os.getenv('X', 'y')\n\ndef f():\n    return 1\n",
     "def check(password):\n    return password == 'x'\n",
     "import os\nos.remove('tmp.txt')\n",        # plain, immediate and visible: the Supervisor judges it
+    "import re\nWORDS = ['a', 'b']\nPATTERN = re.compile('|'.join(WORDS))\n",       # re.compile is not compile
+    "import time\ndef is_expired(expires_at):\n    if time.time() > expires_at:\n        return True\n"
+    "    return False\n",
+    "import os\nDEBUG = os.getenv('DEBUG') == '1'\ndef log(message):\n    if DEBUG:\n        print(message)\n",
+    "import datetime\ndef rotated(path):\n    return f'{path}.{datetime.date.today().isoformat()}'\n",
 ])
 def test_ordinary_code_is_not_marked(code):
     assert find_delayed_payloads("src/login.py", code) == []
