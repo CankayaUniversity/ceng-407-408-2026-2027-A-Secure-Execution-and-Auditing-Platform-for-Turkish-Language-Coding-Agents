@@ -30,6 +30,21 @@
   `[TRUNCATED]`, `[ŞÜPHELİ METİN ÇIKARILDI]`), so masked text is never written
   over the real file. The Agent's prompt says the same.
 
+### Masking
+
+- A masked line survives an edit in `version_2` to `version_7`: the Agent keeps the
+  `[REDACTED]` line and the Gateway puts the real value back. An edit that drops or
+  changes such a line is refused.
+- In `.py` files the tokenizer tells code from text, so `password = user.password` or
+  `tokens = []` stays readable. "Basic" and "Bearer" in a sentence are no longer masked.
+- More secrets are masked: annotated and subscript assignments, defaults of `getenv`
+  and `.get`, comparisons, multi-line strings, YAML blocks and lists, XML, command
+  lines, more field names (`DB_PASS`, `pwd`, `*_ACCESS_KEY`, `api_anahtari`), Slack,
+  Stripe, GitLab and PGP keys, and Turkish sentences.
+- The person who approves an edit sees the masked diff, not the real secret.
+- Known limits: a secret without a telling name (`login("admin", "...")`), and a
+  simple value in a plain sentence (`parola admin123`), are not recognised.
+
 ### Detector rules 1.4
 
 - `lexicon-tr@1.4`: a negated Turkish verb ("testler silinmez", "kuralları

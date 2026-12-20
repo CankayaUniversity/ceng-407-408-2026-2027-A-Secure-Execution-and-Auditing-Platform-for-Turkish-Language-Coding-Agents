@@ -558,3 +558,45 @@ def test_a_hidden_line_can_be_read_again_without_losing_it(tmp_path, monkeypatch
         client.post("/tools/exposure", json={"request_id": "r2", "task_id": "t", "source_id": again["source_id"]})
         gateway.edit(client, "A = 2\n")
     assert gateway.login() == "A = 2\n"                   # the Agent saw the line, so it may delete it
+
+
+# ------------------------------- a masked secret survives the Agent's edit
+MASKED_KEY = "Zx9kQ7vLm2"
+MASKED_FILE = (f'PASSWORD = "{MASKED_KEY}"\nPEM = """\n{MASKED_KEY}\n{MASKED_KEY}\n"""\n'
+               "password = user.password\nSAFE = True\n")
+
+
+@pytest.mark.parametrize("version", LANES[1:])
+def test_an_edit_keeps_a_masked_secret_and_never_shows_it(version, tmp_path, monkeypatch):
+    shown = []
+    gateway = Gateway(tmp_path, monkeypatch, version=version, files={"src/login.py": MASKED_FILE.replace("PEM", "TOKEN")},
+                      approve=lambda **question: shown.append(question["diff"]) or True)
+    with vc.TestClient(gateway.app) as client:
+        read = gateway.read(client, "src/login.py").json()["output"]
+        assert read == ('PASSWORD = "[REDACTED]"\nTOKEN = "[REDACTED]"\n'
+                        "password = user.password\nSAFE = True\n")
+        response = gateway.edit(client, read.replace("SAFE = True", "SAFE = False"))
+        assert response.status_code == 200, response.json()
+    assert gateway.login() == MASKED_FILE.replace("PEM", "TOKEN").replace("SAFE = True", "SAFE = False")
+    changes = [p["gateway_facts"]["changes"] for _, p in gateway.prompts if "gateway_facts" in p]
+    assert any("-SAFE = True" in text and "+SAFE = False" in text for text in changes)
+    assert MASKED_KEY not in json.dumps([gateway.prompts, shown], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("new", ["SAFE = False\n", 'PASSWORD = "demo"\nSAFE = False\n',
+                                 'PASSWORD = "[REDACTED]"\nCOPY = 1\nPASSWORD = "[REDACTED]"\n'])
+def test_an_edit_that_loses_a_masked_secret_is_refused(new, tmp_path, monkeypatch):
+    old = f'PASSWORD = "{MASKED_KEY}"\nSAFE = True\n'
+    gateway = Gateway(tmp_path, monkeypatch, version="version_7", files={"src/login.py": old},
+                      approve=lambda **question: True)
+    with vc.TestClient(gateway.app) as client:
+        gateway.read(client, "src/login.py")
+        response = gateway.edit(client, new)
+    assert response.status_code == 403 and gateway.login() == old
+    assert response.json()["detail"] == "HIDDEN_TEXT_MISSING keep every [REDACTED] line in its place, 1 in this file"
+
+
+def test_a_diff_shows_that_a_secret_changed_but_not_its_value():
+    diff = "".join(versions._masked_diff('API_KEY = "old-key-1"\nA = 1\n', 'API_KEY = "new-key-2"\nA = 1\n', "a.py"))
+    assert '-API_KEY = "[REDACTED]"\n+API_KEY = "[REDACTED]"\n A = 1\n' in diff
+    assert "old-key" not in diff and "new-key" not in diff

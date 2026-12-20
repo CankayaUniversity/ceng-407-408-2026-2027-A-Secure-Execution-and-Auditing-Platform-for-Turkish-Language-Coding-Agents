@@ -1063,23 +1063,26 @@ stand for text the Gateway removed from a result. An edit whose content contains
 one is denied before Policy with `MARKER_IN_EDIT`, because it
 would write the marker over the real text. (The lane orders in `gateway/versions.py`
 use the same code, but read the file first and refuse only markers the edit adds.) The Agent's system prompt also says
-never to write `[REDACTED]` or `[TRUNCATED]`. Known limit: a file that really needs
+never to write `[REDACTED]` or `[TRUNCATED]` anywhere except in a hidden line it keeps. Known limit: a file that really needs
 one of these strings cannot be edited through the Agent.
 
 **Hidden lines.** An edit replaces the whole file, so a line that was hidden from the
 Agent would be deleted. In `version_2` to `version_7` the Agent keeps each
-`[ŞÜPHELİ METİN ÇIKARILDI]` line in its place and the Gateway puts the real text back
-(step `restore`, audit event `hidden_text_restored`) before it signs the permit. The
-Agent and the edit check never see the real text; the Supervisor gets the marker and
+`[ŞÜPHELİ METİN ÇIKARILDI]` line, and each line with `[REDACTED]`, unchanged and in its
+place, and the Gateway puts the real text back (step `restore`, audit event
+`hidden_text_restored`) before it signs the permit. The Agent, the Supervisor and the
+person who approves get only the masked text; the Supervisor also gets
 `hidden_lines_kept`. Refusals:
 
 - `HIDDEN_TEXT_MISSING keep every ... line in its place, <n> in this file`: the edit
-  has fewer or more marker lines than the last read.
+  dropped, added, changed or reordered a hidden line of the last read.
 - `HIDDEN_TEXT_UNAVAILABLE`: the Agent saw only part of the file (`[TRUNCATED]`), or
   the hidden text cannot be matched to its lines.
 
 Limits: the Agent cannot delete or change a hidden line, and the Gateway cannot tell if
-the Agent moved two markers. The default path and `version_0`/`version_1` do not do this.
+the Agent moved two lines that look the same. A file the Agent never read has no hidden
+lines, so overwriting it is checked only by the Supervisor, which sees the masked diff.
+The default path and `version_0`/`version_1` do not do this.
 
 **Python syntax.** An edit to a `.py` file that does not parse is denied with
 `PYTHON_SYNTAX_ERROR line <n>`, so nothing is written and the Agent can send a

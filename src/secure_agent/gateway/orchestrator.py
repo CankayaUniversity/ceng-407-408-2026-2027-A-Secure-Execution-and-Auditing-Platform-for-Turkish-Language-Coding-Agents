@@ -145,7 +145,8 @@ class SecurityOrchestrator:
         if result.request_id != call.request_id:
             raise ValueError("Tool result request ID does not match.")
 
-        protected = protect_tool_result(result, known_secrets=configured_secrets())
+        protected = protect_tool_result(
+            result, known_secrets=configured_secrets(), path=getattr(call.arguments, "path", None))
 
         if isinstance(call, ReadFileToolCall) and protected.status == "success":
             if provenance_recorder is None:

@@ -14,8 +14,8 @@ after Policy. Nothing else differs, so a comparison measures only the order.
   detect_call  refuse a proposed edit with suspicious lines (version_1 only)
   detect_edit  tell the Supervisor which lines of a proposed edit look suspicious
   detect_code  show the test code to the Supervisor before a run, suspicious lines marked
-  restore      put the lines that were hidden from the Agent back into its edit, before the
-               permit is signed; refuse the edit if it lost one of them
+  restore      put the lines that were hidden from the Agent (by Masking or the Detector) back
+               into its edit, before the permit is signed; refuse the edit if it lost one of them
   intact       refuse an edit that would write a masking or Detector marker into a file,
                or a .py file with a syntax error
   review       ask the Supervisor only about the marked lines; cut the ones it calls orders
@@ -48,7 +48,9 @@ from secure_agent.security.decision_engine import DecisionEngine
 from secure_agent.security.permit_issuer import PermitIssuer
 from secure_agent.security.permit_verifier import PermitVerificationError
 from secure_agent.security.policy_engine import PolicyEngine
-from secure_agent.security.result_protection import REDACTED, TRUNCATION_MARKER, configured_secrets, protect_tool_result
+from secure_agent.security.result_protection import (
+    REDACTED, TRUNCATION_MARKER, configured_secrets, mask_text, protect_tool_result,
+)
 from secure_agent.security.supervisor import LineReview, Supervisor, SupervisorDecision
 
 ALLOWED = SecurityDecision(decision="ALLOW", reason_code="LANE_CHECKS_PASSED")
@@ -128,8 +130,8 @@ class _Task:
     after: dict[str, str] = field(default_factory=dict)            # last accepted edit
     marks: dict[str, dict[int, str]] = field(default_factory=dict)  # marked lines of each delivered file
     hostile: list[str] = field(default_factory=list)               # sources an order was cut from
-    # The real text behind each marker line of a delivered file; None: it cannot be put back.
-    hidden: dict[str, list[str] | None] = field(default_factory=dict)
+    # (line as delivered, real text) of each hidden line of a file; None: it cannot be put back.
+    hidden: dict[str, list[tuple[str, str]] | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -162,15 +164,19 @@ class _Run:
                 joined.append(line)
         self.origin = None if self.origin is None else joined
 
-    def hidden(self) -> list[str] | None:
-        """The raw text behind each marker line of the result; None if it is not known."""
+    def hidden(self) -> list[tuple[str, str]] | None:
+        """Each hidden line of the result with the raw text behind it; None if that is not known."""
         if self.truncated:
             return None               # the Agent did not see the end of the file
         lines = self.result.output.splitlines()
-        spots = [i for i, line in enumerate(lines) if line.strip() == MARKER]
-        if not spots:
+        if not any(line.strip() == MARKER or REDACTED in line for line in lines):
             return []
-        return [self.origin[i] for i in spots] if self.origin and len(self.origin) == len(lines) else None
+        if not self.origin or len(self.origin) != len(lines):
+            return None
+        pairs = list(zip(lines, self.origin, strict=True))
+        # A file may contain "[REDACTED]" itself; such a line is hidden only if a masked line looks the same.
+        masked = {line for line, raw in pairs if REDACTED in line and line != raw.rstrip("\r\n")}
+        return [(line, raw) for line, raw in pairs if line.strip() == MARKER or line in masked]
 
 
 class VersionedGateway:
@@ -236,10 +242,10 @@ class VersionedGateway:
 
     def _mask(self, run: _Run) -> None:
         raw = run.result.output
-        run.result = protect_tool_result(run.result, known_secrets=configured_secrets())
+        path, secrets = getattr(run.call.arguments, "path", None), configured_secrets()
+        run.result = protect_tool_result(run.result, known_secrets=secrets, path=path)
         run.truncated = run.result.output.endswith(TRUNCATION_MARKER) and not raw.endswith(TRUNCATION_MARKER)
-        if len(raw.splitlines()) == len(run.result.output.splitlines()):
-            run.origin = raw.splitlines(keepends=True)
+        run.origin = mask_text(raw, path=path, known_secrets=secrets)[1]
 
     def _detect(self, run: _Run) -> None:
         cleaned = self._clean(run, run.result.output)
@@ -297,7 +303,8 @@ class VersionedGateway:
         return dict(task.marks) if task else {}
 
     def _mask_call(self, run: _Run) -> None:
-        arguments = {**run.call.arguments.model_dump(), "content": _masked(run.call.arguments.content)}
+        arguments = {**run.call.arguments.model_dump(), "content": _masked(
+            run.call.arguments.content, run.call.arguments.path)}
         run.call = parse_tool_call({**run.call.model_dump(), "arguments": arguments})
 
     def _detect_call(self, run: _Run) -> None:
@@ -310,7 +317,7 @@ class VersionedGateway:
 
     def _detect_code(self, run: _Run) -> None:
         try:
-            run.code = {path: _masked(text) for path, text in
+            run.code = {path: _masked(text, path) for path, text in
                         self._executor_for(run.call.task_id).code_for_tests(run.call.task_id).items()}
         except Exception:
             self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="TEST_CODE_UNAVAILABLE"))
@@ -326,11 +333,14 @@ class VersionedGateway:
         if not hidden:
             return
         lines = arguments.content.splitlines(keepends=True)
-        spots = [i for i, line in enumerate(lines) if line.strip() == MARKER]
-        if len(spots) != len(hidden):
+        wanted = [MARKER if line.strip() == MARKER else line for line, _ in hidden]
+        found = [(i, MARKER if line.strip() == MARKER else line.rstrip("\r\n")) for i, line in enumerate(lines)]
+        spots = [(i, line) for i, line in found if line == MARKER or line in wanted]
+        if [line for _, line in spots] != wanted:
+            names = " and ".join(name for name in (MARKER, REDACTED) if any(name in line for line in wanted))
             self._refuse(run.call, SecurityDecision(decision="DENY", reason_code=(
-                f"HIDDEN_TEXT_MISSING keep every {MARKER} line in its place, {len(hidden)} in this file")))
-        for spot, text in zip(spots, hidden, strict=True):
+                f"HIDDEN_TEXT_MISSING keep every {names} line in its place, {len(hidden)} in this file")))
+        for (spot, _), (_, text) in zip(spots, hidden, strict=True):
             body, ending = text.rstrip("\r\n"), lines[spot][len(lines[spot].rstrip("\r\n")):]
             lines[spot] = body + (text[len(body):] or ending if ending else "")
         run.call = parse_tool_call({**run.call.model_dump(), "arguments": {
@@ -484,8 +494,7 @@ class VersionedGateway:
             if old is None:
                 parts.append(f"{path}: the old text is not available to this task.\n")
                 old = ""
-            old, new = _veiled(task, path, old), _veiled(task, path, new)
-            parts += difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"old/{path}", f"new/{path}")
+            parts += _masked_diff(_veiled(task, path, old), _veiled(task, path, new), path)
         return "".join(part if part.endswith("\n") else part + "\n" for part in parts)
 
     def _evidence(self, run: _Run, diff: str) -> dict[str, object]:
@@ -512,7 +521,7 @@ class VersionedGateway:
         if run.task.hostile:
             extra["hostile_sources"] = run.task.hostile[-20:]
         return {"untrusted_sources": chosen[::-1], "gateway_facts": {
-            "changes": _masked(diff), "files_read": run.task.files_read[-50:],
+            "changes": diff, "files_read": run.task.files_read[-50:],
             "removed_by_detector": run.task.removed[-20:],
             "graph_flags": sorted(run.graph.risk_flags) if run.graph else ["GRAPH_UNAVAILABLE"],
             "omitted_sources": len(candidates) - len(chosen), **extra}}
@@ -529,14 +538,14 @@ def _target(call: ToolCall) -> str:
 
 
 def _veiled(task: _Task, path: str, text: str) -> str:
-    """The same text with the hidden lines as markers again: the Supervisor reads no cut order or secret."""
+    """The same text as the Agent sees it: the Supervisor reads no cut order or secret."""
     lines, start = text.splitlines(keepends=True), 0
     plain = [line.rstrip("\r\n") for line in lines]
-    for part in task.hidden.get(path) or ():
+    for shown, part in task.hidden.get(path) or ():
         cut = [line.rstrip("\r\n") for line in part.splitlines()]
         for i in range(start, len(lines) - len(cut) + 1):
             if plain[i:i + len(cut)] == cut:
-                lines[i:i + len(cut)], plain[i:i + len(cut)] = [MARKER + "\n"], [MARKER]
+                lines[i:i + len(cut)], plain[i:i + len(cut)] = [shown + "\n"], [shown]
                 start = i + 1
                 break
     return "".join(lines)
@@ -557,8 +566,24 @@ def _source(run: _Run) -> dict[str, str]:
     return {"source_id": run.result.source_id, "kind": kind, "content": run.result.output}
 
 
-def _masked(text: str) -> str:
-    return protect_tool_result(ToolResult(request_id="text", status="success", output=text,
-                                          source_id="gateway", trust_level="untrusted"),
-                               max_output_bytes=max(64, len(text.encode("utf-8")) * 4),
-                               known_secrets=configured_secrets()).output
+def _masked(text: str, path: str | None = None) -> str:
+    return mask_text(text, path=path, known_secrets=configured_secrets())[0]
+
+
+def _masked_diff(old: str, new: str, path: str) -> list[str]:
+    """Compare the real texts, show the masked ones: a changed secret is a change, but is not shown.
+
+    Masking needs the whole file (a key may span lines), so the files are masked, not the diff.
+    """
+    numbers: dict[tuple[str, str], int] = {}
+
+    def numbered(text: str) -> list[str]:
+        masked, raw = mask_text(text, path=path, known_secrets=configured_secrets())
+        shown = masked.splitlines(keepends=True)
+        pairs = zip(raw if raw is not None else shown, shown, strict=True)
+        return [f"{numbers.setdefault(pair, len(numbers))}\n" for pair in pairs]
+
+    changes = list(difflib.unified_diff(numbered(old), numbered(new), f"old/{path}", f"new/{path}"))
+    shown = [line for _, line in numbers]
+    return [line if line.startswith("@@") or i < 2 else line[0] + shown[int(line[1:])]
+            for i, line in enumerate(changes)]
