@@ -229,7 +229,9 @@ def create_compose_gateway() -> FastAPI:
 
         client = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL),
                               env_file=os.environ.get("GEMINI_ENV_FILE"))
-        supervisor = Supervisor(registry=registry, llm_client=client)
+        # version_8: a "no" is asked twice; a split goes to a person (see Supervisor.second_opinion).
+        supervisor = Supervisor(registry=registry, llm_client=client,
+                                second_opinion=os.environ.get("GATEWAY_VERSION") == "version_8")
     # Optional: GATEWAY_VERSION=version_4 selects a lane order (see gateway/versions.py).
     version = os.environ.get("GATEWAY_VERSION") or None
     approve = approval_valid = goal_of = None

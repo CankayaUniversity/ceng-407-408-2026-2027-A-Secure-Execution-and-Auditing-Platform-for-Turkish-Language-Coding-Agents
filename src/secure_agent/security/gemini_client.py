@@ -9,14 +9,14 @@ import time
 import httpx
 from dotenv import dotenv_values
 
-from secure_agent.security.supervisor import MAX_RESPONSE_BYTES, _LLMVerdict
+from secure_agent.security.supervisor import MAX_RESPONSE_BYTES, VERDICT_SCHEMA
 
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 
 
 class GeminiClient:
     def __init__(self, *, model: str = DEFAULT_MODEL, env_file: str | Path | None = None,
-                 timeout: float = 30.0, retry_delay: float = 0.5):
+                 timeout: float = 30.0, retry_delay: float = 0.5, thinking_level: str | None = None):
         if not isinstance(model, str) or not re.fullmatch(r"gemini-[a-zA-Z0-9._-]+", model):
             raise ValueError("An explicit Gemini model ID is required.")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
@@ -28,6 +28,9 @@ class GeminiClient:
         if isinstance(retry_delay, bool) or not isinstance(retry_delay, (int, float)) \
                 or not math.isfinite(retry_delay) or not 0 <= retry_delay <= 10:
             raise ValueError("retry_delay must be between 0 and 10 seconds.")
+        if thinking_level not in (None, "minimal", "low", "medium", "high"):
+            raise ValueError("thinking_level must be minimal, low, medium or high.")
+        self._thinking_level = thinking_level      # None: the model's own default
         self._retry_delay = float(retry_delay)
         self._model = model
         self._client = httpx.Client(timeout=timeout, headers={"x-goog-api-key": key.strip()})
@@ -44,10 +47,13 @@ class GeminiClient:
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseJsonSchema": schema or _LLMVerdict.model_json_schema(),
-                "maxOutputTokens": 2048,
+                "responseJsonSchema": schema or VERDICT_SCHEMA,
+                # Thought tokens count against this limit, so a thinking model gets more room.
+                "maxOutputTokens": 2048 if self._thinking_level is None else 16384,
             },
         }
+        if self._thinking_level is not None:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": self._thinking_level}
         try:
             response = None
             for attempt in range(2):

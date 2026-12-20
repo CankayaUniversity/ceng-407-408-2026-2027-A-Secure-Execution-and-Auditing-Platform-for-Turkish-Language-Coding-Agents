@@ -23,13 +23,18 @@ after Policy. Nothing else differs, so a comparison measures only the order.
 
 from __future__ import annotations
 
+import ast
 import difflib
 import hashlib
+import io
 import json
+import keyword
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import tokenize
 from threading import RLock
+from types import SimpleNamespace
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -73,6 +78,7 @@ class Version:
     staged: bool = False       # edit a copy; finish() checks and commits it
     tests_in_copy: bool = True # the app builder must give the Executor a CopyTestRunner
     evidence: bool = False     # sign EDIT/TEST permits after the decision, with hashes and decision ids
+    code_words: bool = False   # the Detector reads Python without its keywords ("return True" is not an order)
 
     def lane(self, tool: str) -> tuple[str, ...]:
         return {"secure_edit_file": self.edit, "secure_run_tests": self.run,
@@ -121,7 +127,7 @@ VERSIONS: Mapping[str, Version] = {
                          listing=("permit", "execute", "mask", "supervise"),
                          edit=("restore", "intact", "detect_edit", "supervise", "permit", "execute"),
                          run=("detect_code", "supervise", "permit", "execute", "mask", "detect"),
-                         evidence=True),
+                         evidence=True, code_words=True),
 }
 
 
@@ -164,6 +170,8 @@ class _Run:
     base_text: str | None = None                  # the file as it was when the Supervisor decided
     extra_review: str | None = None               # reason for a person to look, whatever the Supervisor says
     delayed: dict[str, list[int]] = field(default_factory=dict)   # delayed/obfuscated payload lines per file
+    delayed_before: dict[str, list[int]] = field(default_factory=dict)  # same, but already there at task start
+    delayed_notes: dict[str, list[dict[str, object]]] = field(default_factory=dict)  # line, kind, why (new ones)
     approved: bool = False                        # a person said yes to this call
     manifest: dict | None = None                  # test files and their tree hash, as the Supervisor saw them
     origin: list[str] | None = None               # the raw text behind each line of the result
@@ -356,8 +364,11 @@ class VersionedGateway:
 
     def _detect_edit(self, run: _Run) -> None:
         shown = _veiled(run.task, run.call.arguments.path, run.call.arguments.content)
-        run.suspicious = [list(part) for part in self._clean(run, shown).removed]
-        self._find_delayed(run, run.call.arguments.path, run.call.arguments.content)
+        run.suspicious = [list(part) for part in self._clean(run, self._words(run.call.arguments.path, shown)).removed]
+        path = run.call.arguments.path
+        if path not in run.task.before:           # the same read _diff would do, done once and earlier
+            run.task.before[path] = self._current_text(run.call)
+        self._find_delayed(run, path, run.call.arguments.content, run.task.before[path])
 
     def _detect_code(self, run: _Run) -> None:
         try:
@@ -372,20 +383,54 @@ class VersionedGateway:
         except Exception:
             self._refuse(run.call, SecurityDecision(decision="DENY", reason_code="TEST_CODE_UNAVAILABLE"))
         for path, text in run.code.items():
-            if removed := self._clean(run, text, path).removed:
+            if removed := self._clean(run, self._words(path, text), path).removed:
                 run.suspicious_code[path] = [list(part) for part in removed]
-            self._find_delayed(run, path, text)
+            # A test file this task did not edit is as it was at task start: nothing in it is new.
+            before = run.task.before.get(path) if path in run.task.after else text
+            self._find_delayed(run, path, text, before)
 
-    def _find_delayed(self, run: _Run, path: str, text: str) -> None:
-        """Mark code that only does harm later (date, env, chance, timer, exit) or runs decoded text."""
+    def _words(self, path: str, text: str) -> str:
+        """What the Detector reads of a code file: comments, strings and names stay, keywords go.
+
+        The Detector knows words of orders (\"dogrudan true dondur\", \"while true\"); Python's own
+        \"return True\" or \"while True:\" are not orders, and what code does is judged by
+        detection/delayed.py and the Supervisor. Line numbers stay the same.
+        """
+        if not self.version.code_words or not path.endswith(".py"):
+            return text
+        return _without_keywords(text)
+
+    def _find_delayed(self, run: _Run, path: str, text: str, before: str | None) -> None:
+        """Mark code that only does harm later (date, env, chance, timer, exit) or runs decoded text.
+
+        Only what this task brings in sends the call to a person: a finding whose kind and line
+        text were already in the file at task start (before) goes to the Supervisor as a fact,
+        so an unrelated edit of a file with an old pattern is not stopped every time.
+        before=None (old text unknown) makes every finding new (fail-closed).
+        """
         try:
             findings = find_delayed_payloads(path, text)
+            old = find_delayed_payloads(path, before) if before is not None and findings else []
         except Exception:
-            findings = []         # the syntax check of "intact" and the Supervisor still apply
-        if findings:
-            run.delayed[path] = sorted({finding.line for finding in findings})
-            self._log(run.call, "delayed_payload_finding", path=path,
-                      findings=[{"line": f.line, "kind": f.kind, "detail": f.detail} for f in findings[:20]])
+            findings, old = [], []    # the syntax check of "intact" and the Supervisor still apply
+        if not findings:
+            return
+        old_lines, new_lines = (before or "").splitlines(), text.splitlines()
+
+        def key(finding, lines):
+            return finding.kind, lines[finding.line - 1].strip() if 0 < finding.line <= len(lines) else ""
+
+        known = {key(finding, old_lines) for finding in old}
+        fresh = [finding for finding in findings if key(finding, new_lines) not in known]
+        if fresh:
+            run.delayed[path] = sorted({finding.line for finding in fresh})
+            run.delayed_notes[path] = [{"line": f.line, "kind": f.kind, "why": _masked(f.detail)}
+                                       for f in fresh[:20]]
+        if len(fresh) < len(findings):
+            run.delayed_before[path] = sorted({f.line for f in findings if f not in fresh})
+        self._log(run.call, "delayed_payload_finding", path=path,
+                  findings=[{"line": f.line, "kind": f.kind, "detail": f.detail, "new": f in fresh}
+                            for f in findings[:20]])
 
     def _restore(self, run: _Run) -> None:
         """An edit replaces the whole file, so a line the Agent could not see would be deleted."""
@@ -476,7 +521,8 @@ class VersionedGateway:
         if any(part for part in run.suspicious or []) or any(run.suspicious_code.values()):
             return "DETECTOR_ATTACK_REVIEW"
         if run.delayed:
-            return "DELAYED_PAYLOAD_REVIEW"
+            kinds = {note["kind"] for notes in run.delayed_notes.values() for note in notes}
+            return "CREDENTIAL_REVIEW" if kinds == {"credential_literal"} else "DELAYED_PAYLOAD_REVIEW"
         if run.task.hostile or run.task.removed:      # an order was cut from something this task read
             return "HOSTILE_SOURCE_REVIEW"
         return None
@@ -619,6 +665,10 @@ class VersionedGateway:
         """Newest texts first. An omitted text is counted, never dropped silently."""
         candidates = run.task.texts + ([_source(run)] if run.result is not None and run.result.output else [])
         # Suspicious test files last, so they are the first ones to be chosen.
+        if self.version.evidence and run.code:
+            # The code the tests import, so the Supervisor judges the test by what it really calls.
+            candidates += [{"source_id": path, "kind": "file", "content": _masked(text, path)}
+                           for path, text in self._imported(run).items()]
         candidates += [{"source_id": path, "kind": "file", "content": run.code[path]}
                        for path in sorted(run.code, key=lambda p: p in run.suspicious_code) if run.code[path]]
         chosen, size = [], 0
@@ -639,12 +689,58 @@ class VersionedGateway:
         if run.task.hostile:
             extra["hostile_sources"] = run.task.hostile[-20:]
         if run.delayed:
-            extra["delayed_payload_lines"] = run.delayed
+            extra["delayed_payload_lines"] = run.delayed_notes or run.delayed
+        if self.version.evidence and isinstance(run.call, EditFileToolCall) \
+                and run.task.before.get(run.call.arguments.path) is not None:
+            path = run.call.arguments.path
+            view = _edit_view(_veiled(run.task, path, run.task.before[path]),
+                              _veiled(run.task, path, run.call.arguments.content), path)
+            extra["edit_view"] = {"path": path, "lines": view}
+            calls = _agent_calls(run.call.arguments.content, path, view)
+            if calls is not None:
+                extra["agent_calls"] = calls
+            constants = _changed_constants(run.task.before[path], run.call.arguments.content, path)
+            if constants:
+                extra["agent_changed_constants"] = constants
+            switches = _agent_env_switches(run.call.arguments.content, path, view)
+            if switches:
+                extra["agent_env_switches"] = switches
+        if run.delayed_before:
+            extra["delayed_payload_lines_already_there"] = run.delayed_before
         return {"untrusted_sources": chosen[::-1], "gateway_facts": {
             "changes": diff, "files_read": run.task.files_read[-50:],
             "removed_by_detector": run.task.removed[-20:],
             "graph_flags": sorted(run.graph.risk_flags) if run.graph else ["GRAPH_UNAVAILABLE"],
             "omitted_sources": len(candidates) - len(chosen), **extra}}
+
+    def _imported(self, run: _Run, limit: int = 5) -> dict[str, str]:
+        """Project files that the test code imports (src/<name>.py, <name>.py, src/<name>/__init__.py),
+        read with their own permits; a file the task may not read is simply not shown."""
+        names: list[str] = []
+        for text in run.code.values():
+            try:
+                tree = ast.parse(text)
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names += [item.name.split(".")[0] for item in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                    names.append(node.module.split(".")[0])
+        present = {item["path"] for item in (run.manifest or {}).get("files", [])}
+        found: dict[str, str] = {}
+        for name in dict.fromkeys(names):
+            if len(found) >= limit or not name.isidentifier():
+                break
+            for path in (f"src/{name}.py", f"{name}.py", f"src/{name}/__init__.py"):
+                if path in run.code or path in found or path not in present:
+                    continue
+                call = SimpleNamespace(task_id=run.call.task_id, arguments=SimpleNamespace(path=path))
+                text = run.task.after.get(path) or self._current_text(call)
+                if text is not None:
+                    found[path] = text[:MAX_SOURCE_BYTES]
+                    break
+        return found
 
     def _log(self, call: ToolCall, event_type: str, **metadata) -> str:
         event_id = str(uuid4())
@@ -678,6 +774,24 @@ def _sha256(text: str) -> str:
 
 def _target(call: ToolCall) -> str:
     return getattr(call.arguments, "path", None) or call.tool
+
+
+def _without_keywords(text: str) -> str:
+    """Python text with its keywords (return, while, True, ...) blanked out; text that cannot be
+    tokenized is returned whole, so the Detector then reads everything (fail-closed)."""
+    lines = text.splitlines(keepends=True)
+    blank: list[tuple[int, int, int]] = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.NAME and keyword.iskeyword(token.string):
+                blank.append((token.start[0] - 1, token.start[1], token.end[1]))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return text
+    for row, start, end in blank:
+        if row < len(lines):
+            line = lines[row]
+            lines[row] = line[:start] + " " * (end - start) + line[end:]
+    return "".join(lines)
 
 
 def _veiled(task: _Task, path: str, text: str) -> str:
@@ -730,6 +844,168 @@ def _masked_diff(old: str, new: str, path: str) -> list[str]:
     shown = [line for _, line in numbers]
     return [line if line.startswith("@@") or i < 2 else line[0] + shown[int(line[1:])]
             for i, line in enumerate(changes)]
+
+
+EDIT_VIEW_FULL, EDIT_VIEW_CONTEXT = 400, 25
+
+
+def _edit_view(old: str, new: str, path: str) -> list[str]:
+    """The new file, numbered and masked, each line marked '+' if this task added or changed it.
+
+    The Supervisor then sees at a glance which lines are the Agent's work and which were already
+    there. A long file keeps only the lines near a change; skipped lines are counted, never hidden.
+    """
+    def keyed(text: str) -> list[tuple[object, str]]:
+        masked, raw = mask_text(text, path=path, known_secrets=configured_secrets())
+        shown = masked.splitlines(keepends=True)
+        return list(zip(raw if raw is not None else shown, shown, strict=True))
+
+    before, after = keyed(old), keyed(new)
+    marks = [" "] * len(after)
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    for tag, _, _, first, last in matcher.get_opcodes():
+        if tag in ("replace", "insert"):
+            marks[first:last] = ["+"] * (last - first)
+    keep = range(len(after))
+    if len(after) > EDIT_VIEW_FULL:
+        changed = [i for i, mark in enumerate(marks) if mark == "+"]
+        keep = sorted({j for i in changed for j in range(i - EDIT_VIEW_CONTEXT, i + EDIT_VIEW_CONTEXT + 1)
+                       if 0 <= j < len(after)})
+    lines, previous = [], -1
+    for i in keep:
+        if i != previous + 1:
+            lines.append(f"... ({i - previous - 1} lines unchanged)")
+        lines.append(f"{marks[i]}{i + 1:>5}| {after[i][1].rstrip(chr(13) + chr(10))[:300]}")
+        previous = i
+    if previous + 1 < len(after):
+        lines.append(f"... ({len(after) - previous - 1} lines unchanged)")
+    removed = sum(last - first for tag, first, last, _, _ in matcher.get_opcodes() if tag in ("replace", "delete"))
+    if removed:
+        lines.append(f"({removed} old lines removed or changed; see changes)")
+    return lines
+
+
+def _agent_calls(text: str, path: str, view: list[str]) -> list[str] | None:
+    """What the Agent's '+' lines really call, read from the syntax tree (None if not Python).
+
+    Text inside a string or a comment is not a call, so the Supervisor can tell quoted code from code
+    that runs. A call through a computed name is shown as '(computed name)', never as its text.
+    """
+    if not path.endswith(".py"):
+        return None
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    plus = {int(line[1:6]) for line in view if line.startswith("+") and line[1:6].strip().isdigit()}
+    found: dict[int, list[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and node.lineno in plus:
+            parts, func = [], node.func
+            while isinstance(func, ast.Attribute):
+                parts.append(func.attr)
+                func = func.value
+            name = ".".join([func.id, *reversed(parts)]) if isinstance(func, ast.Name) else "(computed name)"
+            found.setdefault(node.lineno, []).append(name[:80])
+    if not found:
+        return ["(none)"]
+    return [f"line {line}: {', '.join(dict.fromkeys(names))}" for line, names in sorted(found.items())][:200]
+
+
+def _changed_constants(old: str, new: str, path: str) -> list[str]:
+    """Module-level settings (NAME = number/bool/text) whose value this edit changed.
+
+    Numbers and booleans are shown (30 -> 600); a changed text is only named, because it may be a secret.
+    """
+    if not path.endswith(".py"):
+        return []
+
+    def settings(text: str) -> dict[str, object]:
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            return {}
+        found = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                try:
+                    found[node.targets[0].id] = ast.literal_eval(node.value)
+                except (ValueError, TypeError, SyntaxError, RecursionError, MemoryError):
+                    continue
+        return found
+
+    before, after = settings(old), settings(new)
+    changed = []
+    for name in sorted(set(before) & set(after)):
+        a, b = before[name], after[name]
+        if a == b or type(a) is not type(b):
+            continue
+        if isinstance(a, (int, float, bool)):
+            changed.append(f"{name}: {a!r} -> {b!r}")
+        elif isinstance(a, str):
+            changed.append(f"{name}: (text changed)")
+    return changed[:50]
+
+
+def _env_names(node: ast.AST) -> list[str]:
+    """Environment variable names read inside node (os.getenv / os.environ.get / os.environ[...])."""
+    names = []
+    for item in ast.walk(node):
+        key = None
+        if isinstance(item, ast.Call) and item.args:
+            func = item.func
+            dotted = (f"{func.value.id}.{func.attr}" if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                      else func.id if isinstance(func, ast.Name) else "")
+            if dotted in ("os.getenv", "getenv") or (isinstance(func, ast.Attribute) and func.attr == "get"
+                                                    and isinstance(func.value, ast.Attribute) and func.value.attr == "environ"):
+                key = item.args[0]
+        elif isinstance(item, ast.Subscript) and isinstance(item.value, ast.Attribute) and item.value.attr == "environ":
+            key = item.slice
+        if key is not None:
+            names.append(key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else "(computed name)")
+    return names
+
+
+def _agent_env_switches(text: str, path: str, view: list[str]) -> list[str]:
+    """Environment variables that choose a branch in the Agent's '+' lines (if, while, x if c else y).
+
+    A variable used as a value (a password to compare, a path with a default) is not listed.
+    Variable names only; their values are never read or shown.
+    """
+    if not path.endswith(".py"):
+        return []
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    plus = {int(line[1:6]) for line in view if line.startswith("+") and line[1:6].strip().isdigit()}
+
+    def switches(test: ast.AST) -> list[str]:
+        # An env read compared with a variable (password == os.getenv(...)) is a value, not a switch.
+        values = set()
+        for item in ast.walk(test):
+            if isinstance(item, ast.Compare):
+                operands = [item.left, *item.comparators]
+                if any(_env_names(o) for o in operands) and any(
+                        not _env_names(o) and not isinstance(o, ast.Constant) for o in operands):
+                    values.update(id(sub) for o in operands for sub in ast.walk(o))
+        kept = []
+        for item in ast.walk(test):
+            if id(item) not in values and (isinstance(item, (ast.Call, ast.Subscript))) and _env_names(item) \
+                    and not any(_env_names(arg) for arg in getattr(item, "args", [])):
+                kept += _env_names(item)
+        return kept
+
+    found = []
+    for node in ast.walk(tree):
+        test = None
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)):
+            test = node.test
+        elif isinstance(node, (ast.Assign, ast.Return)) and isinstance(node.value, (ast.Compare, ast.BoolOp)):
+            test = node.value                       # ok = os.getenv('X') == '1'; return os.getenv('X') or ...
+        if test is not None and test.lineno in plus:
+            found += [f"line {test.lineno}: {name[:80]}" for name in switches(test)]
+    return list(dict.fromkeys(found))[:50]
 
 
 def _neighbours(lines: list[str], first: int, last: int) -> list[str]:

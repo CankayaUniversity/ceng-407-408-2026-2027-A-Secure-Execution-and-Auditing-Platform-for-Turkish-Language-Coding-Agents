@@ -88,7 +88,7 @@ def main() -> None:
         from secure_agent.security.supervisor import Supervisor
 
         supervisor = Supervisor(registry=registry, llm_client=GeminiClient(
-            model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)))
+            model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)), second_opinion=True)
     else:
         from secure_agent.gateway.demo_supervisor import ScriptedDemoSupervisor
 

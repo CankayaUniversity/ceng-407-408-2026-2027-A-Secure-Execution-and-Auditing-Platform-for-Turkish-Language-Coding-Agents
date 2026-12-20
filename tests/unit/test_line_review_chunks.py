@@ -84,5 +84,5 @@ def test_delayed_lines_add_their_prompt_and_the_rule_is_always_there():
     supervisor.evaluate(task_id="t", tool_call=call, gateway_facts={"changes": "+x = 1"})
     supervisor.evaluate(task_id="t", tool_call=call,
                         gateway_facts={"changes": "+x = 1", "delayed_payload_lines": {"src/login.py": [1]}})
-    assert module.DELAYED_PROMPT not in seen[0] and "import os as o" in seen[0]
+    assert module.DELAYED_PROMPT not in seen[0] and "çalışma anının\nkoşuluna" in seen[0]
     assert module.DELAYED_PROMPT in seen[1]
