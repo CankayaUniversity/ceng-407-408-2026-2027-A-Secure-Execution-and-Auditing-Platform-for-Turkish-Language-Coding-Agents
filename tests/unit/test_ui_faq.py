@@ -37,3 +37,12 @@ def test_page_loads_the_faq_before_the_app():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert html.index("/assets/faq.js") < html.index("/assets/app.js")
     assert "innerHTML" not in (STATIC / "faq.js").read_text(encoding="utf-8")
+
+
+def test_both_pages_load_shared_code_in_order():
+    for page, own in (("index.html", "/assets/app.js"), ("audit.html", "/assets/audit.js")):
+        html = (STATIC / page).read_text(encoding="utf-8")
+        order = [html.index(name) for name in ("/assets/i18n.js", "/assets/faq.js", "/assets/base.js", own)]
+        assert order == sorted(order), page
+    for name in ("base.js", "audit.js"):
+        assert "innerHTML" not in (STATIC / name).read_text(encoding="utf-8")

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Güvenli Ajan</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/i18n.js" defer></script>
+  <script src="/assets/faq.js" defer></script>
+  <script src="/assets/base.js" defer></script>
+  <script src="/assets/audit.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <aside id="sidebar" class="sidebar">
+      <header class="card brand">
+        <span class="logo" aria-hidden="true">G</span>
+        <div><h1 data-t="appName"></h1><p data-t="auditTagline"></p></div>
+      </header>
+      <section class="card">
+        <h2 data-t="auditTask"></h2>
+        <select id="task" aria-labelledby="task-label"></select>
+        <span id="task-label" class="sr-only" data-t="auditTask"></span>
+        <div class="faq-search audit-filter"><span data-icon="search"></span><input id="filter" type="search" autocomplete="off" data-p="auditFilter"></div>
+      </section>
+      <section class="card chats">
+        <h2><span data-t="auditRequests"></span> <span id="count" class="muted"></span></h2>
+        <nav id="requests"></nav>
+        <div class="pager"><button id="previous" class="ghost" type="button" data-t="previous"></button><span id="page" class="muted"></span><button id="next" class="ghost" type="button" data-t="next"></button></div>
+      </section>
+      <button id="faq-btn" class="card settings-btn" type="button"><span data-icon="help"></span><span data-t="faq"></span></button>
+      <a class="card settings-btn back" href="/"><span data-icon="back"></span><span data-t="backToPanel"></span></a>
+    </aside>
+    <main>
+      <div class="topbar">
+        <button id="menu" class="icon-btn" type="button" aria-expanded="false" aria-controls="sidebar"><span data-icon="menu"></span></button>
+        <div class="title"><b data-t="auditPage"></b></div>
+        <span id="integrity" class="badge"></span>
+        <button id="refresh" class="ghost" type="button" data-t="refresh"></button>
+      </div>
+      <section id="panel" class="card panel" aria-live="polite"></section>
+      <p id="error" class="error" role="alert" hidden></p>
+    </main>
+  </div>
+  <dialog id="dialog"></dialog>
+</body>
+</html>

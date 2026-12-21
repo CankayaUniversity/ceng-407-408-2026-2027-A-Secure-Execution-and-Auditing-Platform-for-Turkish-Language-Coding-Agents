@@ -33,6 +33,8 @@ Without them the test step ends with "Execution failed." and nothing runs.
 
 **SSS ve sözlük / FAQ and glossary** in the sidebar opens a searchable list of the platform's terms (Gateway, Policy, Graph Inspector, Detector, Masking, Supervisor, Permit Issuer, permit, Executor, test sandbox, human approval, audit log, prompt injection) and common questions, in Turkish and English. Where these terms appear on the page they are underlined with dots: hover for a short note, click to open the entry. The texts live in `ui/static/faq.js`; nothing is sent to a model.
 
+**Audit kaydını aç / Open audit log** shows the task's events in plain words, in the same design and language as the panel. Its link opens the detailed audit page at `/audit`: the same sidebar and cards, a task filter and search, every request with its final decision, the order of its events, its source relations (Graph) and whether its records are intact in the hash chain. Both pages share `ui/static/base.js` (helpers, dialogs, FAQ, event labels); the page reads the existing read-only `/api/audit/*` endpoints.
+
 ## How it connects
 
 - `ui/runner.py` builds, for each task, a `TaskRegistry`, a `PolicyEngine`, an `Executor` and a `VersionedGateway("version_8")`, and sends each call to the Gateway function `execute_tool`. There is no second way to the Executor.
@@ -49,6 +51,8 @@ Without them the test step ends with "Execution failed." and nothing runs.
 | `POST /api/ui/runs/{id}/stop` | Stop; an open review is rejected |
 | `POST /api/ui/reviews/{id}` | `APPROVE` or `REJECT`; the id is the call's `request_id` |
 | `GET /api/ui/runs/{id}/audit` | Audit events of the task |
+| `GET /audit` | Detailed audit page (all tasks, one request at a time) |
+| `GET /api/ui/audit/integrity` | Status of the audit hash chain |
 
 Finished tasks are kept in `data/ui/runs`, with the code shown on the page. `data/` is not in Git.
 
@@ -65,4 +69,3 @@ Finished tasks are kept in `data/ui/runs`, with the code shown on the page. `dat
 - Reads and listings get their permit before the Supervisor looks, as `version_8` defines (see `docs/architecture.md`, 14.2).
 - The Detector is the rule and lexicon based `TurkishDetector`, not a trained classifier.
 - The server listens on 127.0.0.1 only and runs one task at a time. It is not part of Docker Compose yet.
-- The detailed audit inspector at `/audit` is in English only.

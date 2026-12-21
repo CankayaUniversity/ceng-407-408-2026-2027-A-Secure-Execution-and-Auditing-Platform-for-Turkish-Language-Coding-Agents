@@ -29,7 +29,6 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from secure_agent.audit.reader import AuditReader
 from secure_agent.audit.logger import AuditLogger
 from secure_agent.audit.repository import AuditRepository
-from secure_agent.audit.viewer import ASSETS as VIEWER_ASSETS
 from secure_agent.audit.viewer import create_viewer
 from secure_agent.provenance.recorder import ProvenanceRecorder
 from secure_agent.provenance.repository import ProvenanceRepository
@@ -165,7 +164,14 @@ def create_ui(
 
     @app.get("/audit")
     def audit_page():
-        return FileResponse(VIEWER_ASSETS / "index.html")
+        return FileResponse(STATIC / "audit.html")
+
+    @app.get("/api/ui/audit/integrity")
+    def audit_integrity():
+        try:
+            return {"status": reader.integrity()["status"]}
+        except (sqlite3.Error, ValueError, TypeError, KeyError, OSError):
+            raise HTTPException(503, {"code": "audit_unavailable"}) from None
 
     @app.get("/api/ui/config")
     def config():

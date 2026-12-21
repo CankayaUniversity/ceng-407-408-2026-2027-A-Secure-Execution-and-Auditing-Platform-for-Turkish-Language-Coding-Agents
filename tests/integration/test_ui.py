@@ -144,6 +144,10 @@ def test_demo_run_with_rejected_edit_is_partial(client):
     audit = client.get(f"/api/ui/runs/{run_id}/audit").json()
     assert audit["integrity"] == "verified" and len(audit["requests"]) == 6
     assert all(r["events"] for r in audit["requests"])
+    # The detailed audit page is the panel's own page, with the chain status beside it.
+    page = client.get("/audit").text
+    assert "/assets/base.js" in page and "/assets/audit.js" in page
+    assert client.get("/api/ui/audit/integrity").json() == {"status": "verified"}
     # A finished run is also readable after a restart.
     assert server.RunStore(client.data / "runs").load(run_id)["status"] == "partial"
 
