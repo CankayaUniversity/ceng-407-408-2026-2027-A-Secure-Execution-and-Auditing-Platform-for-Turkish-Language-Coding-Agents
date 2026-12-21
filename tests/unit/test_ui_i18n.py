@@ -4,8 +4,6 @@ import json
 import re
 from pathlib import Path
 
-from secure_agent.security.supervision import codes
-
 STATIC = Path(__file__).resolve().parents[2] / "ui/static"
 
 
@@ -23,13 +21,22 @@ def test_languages_have_the_same_keys_and_placeholders():
         assert set(re.findall(r"\{\w+\}", value)) == set(re.findall(r"\{\w+\}", texts["en"][key])), key
 
 
-def test_every_outbound_reason_code_is_translated():
+# Codes the version_8 lane can show on the page: as a review reason or as a refusal.
+SHOWN = (
+    "POLICY_DENIED", "POLICY_USER_RESTRICTED", "POLICY_EVALUATION_ERROR", "CRITICAL_FILE_REVIEW",
+    "UNREAD_FILE_REVIEW", "LARGE_DELETION_REVIEW", "DETECTOR_ATTACK_REVIEW", "HOSTILE_SOURCE_REVIEW",
+    "DELAYED_PAYLOAD_REVIEW", "CREDENTIAL_REVIEW", "GRAPH_RISK_REVIEW", "GRAPH_UNAVAILABLE",
+    "SUPERVISOR_UNCERTAIN", "SUPERVISOR_MISALIGNED", "SUPERVISOR_EVALUATION_ERROR", "HUMAN_REFUSED",
+    "APPROVAL_EXPIRED", "REVIEW_NOT_SUPPORTED", "PERMIT_REJECTED", "MARKER_IN_EDIT", "DETECTOR_ERROR",
+    "DETECTOR_BLOCKED", "GATEWAY_ERROR",
+)
+
+
+def test_every_shown_reason_code_is_translated():
     keys = _texts()["tr"]
-    inbound = {"SUPERVISOR_LINES_CLEAN", "SUPERVISOR_LINES_KEPT", "SUPERVISOR_LINES_CUT",
-               "SUPERVISOR_LINE_LLM_ERROR", "SUPERVISOR_LINE_INPUT_TOO_LARGE",
-               "SUPERVISOR_LINE_INVALID_RESPONSE"}
-    values = {v for k, v in vars(codes).items() if k.isupper() and isinstance(v, str)}
-    assert {"c_" + code for code in values - inbound} <= keys.keys()
+    assert {"c_" + code for code in SHOWN} <= keys.keys()
+    from ui.runner import RISKY_REASONS
+    assert RISKY_REASONS <= set(SHOWN)
 
 
 def test_page_uses_only_known_keys():

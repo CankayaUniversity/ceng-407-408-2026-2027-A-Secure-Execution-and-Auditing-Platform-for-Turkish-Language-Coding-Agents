@@ -25,15 +25,15 @@ RUN pip install --no-cache-dir \
 
 # Copy the application source and shared schemas.
 COPY src/ /app/src/
-COPY configs/casbin_model.conf configs/casbin_policy.csv /app/configs/
+COPY configs/casbin_model.conf configs/casbin_policy.csv configs/critical_files.yaml /app/configs/
 COPY scripts/run_demo.py /app/scripts/run_demo.py
 
 # Run the Gateway service as a non-root user.
 RUN useradd --uid 10001 --create-home \
     --shell /usr/sbin/nologin appuser
 
-RUN mkdir -p /app/data /app/issuer /app/verifier \
-    && chown appuser:appuser /app/data /app/issuer /app/verifier \
+RUN mkdir -p /app/data /app/issuer /app/verifier /app/agent_key \
+    && chown appuser:appuser /app/data /app/issuer /app/verifier /app/agent_key \
     && chmod 0700 /app/issuer
 
 USER appuser

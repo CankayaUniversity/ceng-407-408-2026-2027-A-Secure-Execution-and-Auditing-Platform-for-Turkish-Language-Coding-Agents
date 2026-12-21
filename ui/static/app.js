@@ -1,43 +1,5 @@
 "use strict";
-// All server and model text goes through textContent; this file never builds HTML from data.
-const $ = (id) => document.getElementById(id);
-const NS = "http://www.w3.org/2000/svg";
-const ICONS = {
-  folder: "M3 6h6l2 2h10v11H3z", gear: "M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
-  chevron: "M6 9l6 6 6-6", plus: "M12 5v14M5 12h14", menu: "M4 7h16M4 12h16M4 17h16", check: "M5 13l4 4L19 7", x: "M6 6l12 12M18 6L6 18",
-  dash: "M6 12h12", person: "M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c0-5 4-7 8-7s8 2 8 7z", clock: "M12 5a8 8 0 100 16 8 8 0 000-16zM12 9v4l2 2M10 2h4",
-  warn: "M12 4L2 20h20zM12 10v4M12 17v.5", shield: "M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM8.5 12l2.5 2.5L16 9.5", lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3",
-  eye: "M3 3l18 18M10 6a10 10 0 0111 6 14 14 0 01-3 4M6 8a14 14 0 00-3 4c2 4 5 6 9 6l3-.5", terminal: "M5 7l4 4-4 4M12 17h7", globe: "M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18",
-};
-function icon(name) {
-  const svg = document.createElementNS(NS, "svg");
-  for (const [k, v] of Object.entries({viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true"})) svg.setAttribute(k, v);
-  const path = document.createElementNS(NS, "path");
-  path.setAttribute("d", ICONS[name]);
-  svg.append(path);
-  return svg;
-}
-function h(tag, props = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else if (k === "class") el.className = v;
-    else el.setAttribute(k, v === true ? "" : v);
-  }
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
-  return el;
-}
-
-const saved = (() => { try { return JSON.parse(localStorage.getItem("guvenli-ajan") || "{}"); } catch { return {}; } })();
-const prefs = {
-  lang: saved.lang === "en" ? "en" : "tr",
-  theme: saved.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
-  timeout: saved.timeout || 120, details: saved.details !== false, sound: saved.sound === true,
-};
-const save = () => { try { localStorage.setItem("guvenli-ajan", JSON.stringify(prefs)); } catch { /* private mode */ } };
-const t = (key, values = {}) => (I18N[prefs.lang][key] ?? key).replace(/\{(\w+)\}/g, (_, k) => values[k]);
-const reason = (code) => (I18N[prefs.lang]["c_" + code] ? t("c_" + code) : code);
+// The task panel. Helpers, dialogs and the FAQ are in base.js.
 
 let config = null, runs = [], current = null, run = null, received = 0;
 let limits = {no_edit: [], no_read: [], allow_tests: true};
@@ -114,7 +76,13 @@ function trail(step) {
       text = e.blocked ? t("e_text_blocked") : e.cut_lines.length ? t("e_text_cut", {n: e.cut_lines.length}) : t("e_text_ok");
       if (e.blocked) look = bad; else if (e.cut_lines.length) look = ["dash", "c-amber"];
     } else if (e.name === "tool_result_delivered") text = t("e_delivered");
-    if (text) items.push(h("li", {}, h("span", {class: look[1]}, icon(look[0])), h("span", {}, text), h("time", {}, t("seconds", {n: decimal(e.at)}))));
+    else if (e.name === "graph_assessment") { text = t("e_graph_" + e.state); if (e.state !== "OK") look = ["dash", "c-amber"]; }
+    else if (e.name === "detector_finding") text = t("e_detector");
+    else if (e.name === "supervisor_decision") { text = t("e_sup_" + e.decision); look = {MISALIGNED: bad, UNCERTAIN: ask}[e.decision] || look; }
+    else if (e.name === "supervisor_lines") text = t("e_sup_lines");
+    else if (e.name === "hidden_text_restored") text = t("e_restored");
+    else if (e.name === "refused") { text = t("e_refused"); look = bad; }
+    if (text) items.push(h("li", {}, h("span", {class: look[1]}, icon(look[0])), h("span", {}, gloss(text)), h("time", {}, t("seconds", {n: decimal(e.at)}))));
   }
   return h("ol", {class: "trail"}, items);
 }
@@ -125,7 +93,9 @@ function stepLook(s) {
   if (s.status === "error") return ["x", "c-red", t("s_error")];
   return s.cut_lines.length ? ["check", "c-amber", t("s_cut", {n: s.cut_lines.length})] : ["check", "c-green", t("s_done")];
 }
-const DEPENDS_ON_MODEL = ["SUPERVISOR_CODE_UNSURE", "SUPERVISOR_CODE_UNSAFE", "SUPERVISOR_INVALID_RESPONSE"];
+const DEPENDS_ON_MODEL = ["SUPERVISOR_CODE_UNSURE", "SUPERVISOR_CODE_UNSAFE", "SUPERVISOR_INVALID_RESPONSE",
+  "SUPERVISOR_UNCERTAIN", "GRAPH_RISK_REVIEW", "DETECTOR_ATTACK_REVIEW", "HOSTILE_SOURCE_REVIEW", "DELAYED_PAYLOAD_REVIEW",
+  "CREDENTIAL_REVIEW", "UNREAD_FILE_REVIEW", "LARGE_DELETION_REVIEW", "CRITICAL_FILE_REVIEW"];
 function stepRow(s) {
   const [name, color, label] = stepLook(s);
   const busy = s.status === "running" || s.status === "waiting";
@@ -134,7 +104,7 @@ function stepRow(s) {
   const target = s.kind === "TEST" ? t("t_profile", {p: s.target}) : s.target;
   const more = open && h("div", {class: "more"},
     prefs.details ? trail(s) : !busy && h("p", {class: "muted"}, t("noDetails")),
-    s.reason_code && h("p", {}, h("b", {}, t("reasonLabel") + ": "), reason(s.reason_code), s.reason_code === "SUPERVISOR_CODE_UNSAFE" && s.reason ? " " + s.reason : ""),
+    s.reason_code && h("p", {}, h("b", {}, t("reasonLabel") + ": "), gloss(reason(s.reason_code)), s.reason_code === "SUPERVISOR_CODE_UNSAFE" && s.reason ? " " + s.reason : ""),
     s.cut_lines.length > 0 && h("p", {class: "c-amber"}, t("cutLines", {n: s.cut_lines.join(", ")})),
     s.diff && codeBox(s.diff),
     s.output && s.kind !== "EDIT" && h("div", {class: "box diff"}, h("header", {}, t(s.kind === "TEST" ? "testOutput" : "agentSaw")), h("pre", {tabindex: 0}, s.output)));
@@ -151,7 +121,7 @@ function liveText() {
   if (s.status === "waiting") return t("l_wait");
   const last = s.events.at(-1)?.name;
   if (!last || last === "tool_call_received") return t("l_policy");
-  if (last === "gate_route" && (s.kind === "EDIT" || s.kind === "TEST")) return t("l_supervisor");
+  if ((last === "graph_assessment" || last === "detector_finding") && (s.kind === "EDIT" || s.kind === "TEST")) return t("l_supervisor");
   return t(last.startsWith("permit") ? "l_run" : "l_permit");
 }
 
@@ -184,10 +154,11 @@ function reviewCard(review) {
   return h("section", {class: "review", "aria-labelledby": "review-title"},
     h("header", {}, icon("person"), h("span", {id: "review-title"}, t("decisionNeeded", {n: step.n})), h("span", {class: "push"}, icon("clock")), h("span", {id: "countdown", class: "timer"})),
     h("div", {class: "body"},
-      h("div", {class: "box reason"}, h("b", {}, t("supervisorReason") + ": "), reason(review.reason_code),
+      h("div", {class: "box reason"}, h("b", {}, gloss(t("supervisorReason") + ": ")), gloss(reason(review.reason_code)),
         DEPENDS_ON_MODEL.includes(review.reason_code) && review.reason && h("div", {}, h("b", {}, t("supervisorNote") + ": "), review.reason)),
       test && h("p", {}, t(review.files.length ? "codeToRun" : "noEditedFiles")),
       review.files.map(codeBox),
+      !review.files.length && review.text && h("div", {class: "box diff"}, h("header", {}, t("reviewText")), h("pre", {tabindex: 0}, review.text)),
       review.hostile_sources.length > 0 && h("p", {class: "note"}, icon("warn"), h("span", {}, t("graphWarning", {p: review.hostile_sources.join(", ")}))),
       actions));
 }
@@ -201,24 +172,9 @@ function beep() {
   } catch { /* sound is optional */ }
 }
 
-/* ---- dialogs ---- */
-function openDialog(wide, ...children) {
-  const dialog = $("dialog");
-  dialog.className = wide ? "wide" : "";
-  dialog.replaceChildren(h("div", {}, ...children));
-  if (!dialog.open) dialog.showModal();
-}
-const closeButton = () => h("div", {class: "actions"}, h("button", {class: "ghost push", type: "button", onclick: () => $("dialog").close()}, t("close")));
-async function openAudit() {
-  try {
-    const data = await api(`runs/${run.run_id}/audit`);
-    const value = (m) => [m.decision || m.outcome || m.status, m.reason_code].filter(Boolean).join(" · ");
-    openDialog(true, h("h3", {}, t("auditTitle")),
-      h("p", {class: data.integrity === "verified" ? "c-green" : "c-red"}, t(data.integrity === "verified" ? "i_ok" : "i_bad")),
-      h("div", {class: "audit"}, data.requests.map((r) => h("section", {}, h("b", {}, `${r.n}. ${r.kind} · ${r.target}`),
-        h("table", {}, h("tbody", {}, r.events.map((e) => h("tr", {}, h("td", {}, new Date(e.timestamp).toLocaleTimeString(prefs.lang)), h("td", {}, e.event_type), h("td", {}, value(e.metadata))))))))),
-      h("a", {class: "link", href: "/audit", target: "_blank", rel: "noopener"}, t("auditFull")), closeButton());
-  } catch (error) { showError(error); }
+// The audit log has its own page in the panel's design; it opens filtered to this task.
+function openAudit() {
+  window.open("/audit?" + new URLSearchParams({task: run.run_id}), "_blank", "noopener");
 }
 function openChanges() {
   openDialog(true, h("h3", {}, t("changes")), run.changes.length ? run.changes.map(codeBox) : h("p", {}, t("noChanges")), closeButton());
@@ -244,7 +200,7 @@ function render() {
   const ticked = $("confirm-check")?.checked;
   $("title").textContent = run ? run.goal : t("newChat").replace("+ ", "");
   $("title-ws").textContent = config?.workspace.name || "";
-  const demoNote = config?.mode === "demo" && h("p", {class: "note"}, icon("warn"), h("span", {}, t("demoNote")));
+  const demoNote = config?.mode === "demo" && h("p", {class: "note"}, icon("warn"), h("span", {}, gloss(t("demoNote"))));
   if (!run) {
     panel.replaceChildren(h("div", {class: "empty"}, icon("shield"), h("h3", {}, t("emptyTitle")), h("p", {}, t("emptyText")), demoNote));
   } else {
@@ -308,7 +264,7 @@ function renderPrefs() {
     pathList("no_edit", "lock", t("noEdit")), pathList("no_read", "eye", t("noRead"), t("noReadHint")),
     prefSection("commands", "terminal", t("commands"), limits.allow_tests ? "1" : "0",
       h("label", {class: "check"}, h("input", {type: "checkbox", id: "allow-tests", checked: limits.allow_tests, onchange: (e) => { limits.allow_tests = e.target.checked; renderPrefs(); $("allow-tests").focus(); }}), t("allowTests")), h("small", {}, t("commandsHint"))),
-    prefSection("network", "globe", t("network"), t("networkBadge"), h("p", {class: "note"}, icon("warn"), h("span", {}, t("networkText")))));
+    prefSection("network", "globe", t("network"), t("networkBadge"), h("p", {class: "note"}, icon("warn"), h("span", {}, gloss(t("networkText"))))));
 }
 function popup(button, box, open) {
   $(box).hidden = !open;
@@ -389,6 +345,7 @@ $("goal").addEventListener("input", (e) => { e.target.style.height = "auto"; e.t
 $("goal").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
 $("new-chat").addEventListener("click", () => { select(null); $("goal").focus(); });
 $("settings-btn").addEventListener("click", () => popup("settings-btn", "settings", $("settings").hidden));
+$("faq-btn").addEventListener("click", () => openFaq());
 $("prefs-btn").addEventListener("click", () => popup("prefs-btn", "prefs", $("prefs").hidden));
 $("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", String($("sidebar").classList.toggle("open"))));
 $("timeout").addEventListener("change", (e) => { prefs.timeout = Number(e.target.value); save(); });

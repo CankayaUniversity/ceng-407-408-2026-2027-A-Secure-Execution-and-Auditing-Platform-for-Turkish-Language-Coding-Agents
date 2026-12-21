@@ -14,11 +14,13 @@ from __future__ import annotations
 import csv
 import logging
 from collections.abc import Iterable
+from io import StringIO
 from pathlib import Path, PurePosixPath
 from threading import RLock
 from typing import get_args
 
 import casbin
+from casbin.persist.adapters import StringAdapter
 from pydantic import TypeAdapter, ValidationError
 
 from secure_agent.common.schemas import (
@@ -29,7 +31,11 @@ from secure_agent.common.schemas import (
     WorkspacePath,
     parse_tool_call,
 )
+from secure_agent.security.critical_files import CriticalFiles
 from secure_agent.tasks.registry import TaskNotFoundError, TaskRegistry
+from secure_agent.security.policy_version import (
+    configuration_fingerprint, load_manifest, new_manifest,
+)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,10 +45,10 @@ class PolicyConfigurationError(RuntimeError):
     """Trusted startup configuration could not be loaded; do not serve tools."""
 
 
-def _validate_policy_rows(path: Path) -> None:
+def _validate_policy_rows(text: str) -> None:
     """Reject malformed records instead of silently losing intended rules."""
     known_tools = frozenset(get_args(ToolName))
-    with path.open(encoding="utf-8", newline="") as policy_file:
+    with StringIO(text, newline="") as policy_file:
         for line_number, row in enumerate(csv.reader(policy_file), start=1):
             fields = [field.strip() for field in row]
             if not fields or not any(fields) or fields[0].startswith("#"):
@@ -106,8 +112,11 @@ class PolicyEngine:
         registry: TaskRegistry,
         model_path: str | Path,
         policy_path: str | Path,
+        critical_files: CriticalFiles | None = None,
+        manifest_path: str | Path | None = None,
     ) -> None:
         self._registry = registry
+        self._critical = critical_files if critical_files is not None else CriticalFiles()
         self._lock = RLock()
         # task_id -> (no_read, no_edit). Written once per task, never widened.
         self._restrictions: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
@@ -116,13 +125,29 @@ class PolicyEngine:
             policy_file = Path(policy_path).resolve(strict=True)
             if not model_file.is_file() or not policy_file.is_file():
                 raise ValueError("Model and policy paths must point to files.")
-            _validate_policy_rows(policy_file)
-            self._enforcer = casbin.Enforcer(str(model_file), str(policy_file))
+            # Hash exactly the immutable text used to build the Enforcer.
+            model_text = model_file.read_text(encoding="utf-8")
+            policy_text = policy_file.read_text(encoding="utf-8")
+            _validate_policy_rows(policy_text)
+            fingerprint = configuration_fingerprint(model_text, policy_text, registry, self._critical.source)
+            self._manifest = (load_manifest(manifest_path, fingerprint)
+                              if manifest_path is not None else new_manifest(fingerprint))
+            self._authorization = registry.authorization_snapshot()
+            model = casbin.Model()
+            model.load_model_from_text(model_text)
+            self._enforcer = casbin.Enforcer(model, StringAdapter(policy_text or "\n"))
             self._enforcer.enable_auto_save(False)
         except Exception as error:
             raise PolicyConfigurationError(
                 "Cannot initialize the trusted authorization policy."
             ) from error
+
+    @property
+    def policy_version(self) -> str:
+        """Version of the loaded rules; never label changed grants as this version."""
+        if self._registry.authorization_snapshot() != self._authorization:
+            raise PolicyConfigurationError("Task grants changed; restart with a new policy activation.")
+        return self._manifest.policy_version
 
     def set_task_restrictions(
         self,
@@ -139,7 +164,8 @@ class PolicyEngine:
         A path in no_read cannot be edited either. Test profiles are not paths
         and are not affected. Raises on an unknown task, invalid path, or a
         second call for the same task, so a restriction cannot be silently
-        replaced or loosened later.
+        replaced or loosened later. Restrictions are runtime user preferences,
+        not task grants, so they do not change policy_version.
         """
         self._registry.get(task_id)  # raises TaskNotFoundError for unknown tasks
         read_keys = _restriction_set(no_read, "no_read")
@@ -162,6 +188,7 @@ class PolicyEngine:
             return SecurityDecision(decision="DENY", reason_code="INVALID_TOOL_CALL")
 
         try:
+            self.policy_version
             scope = self._registry.get_scope(validated_call.task_id)
         except TaskNotFoundError:
             return SecurityDecision(decision="DENY", reason_code="TASK_NOT_FOUND")
@@ -205,5 +232,8 @@ class PolicyEngine:
             )
 
         if allowed is True:
+            # A critical file is never a plain ALLOW: a person must look. Casbin DENY stays DENY.
+            if validated_call.tool == "secure_edit_file" and self._critical.matches(resource):
+                return SecurityDecision(decision="REVIEW", reason_code="CRITICAL_FILE_REVIEW")
             return SecurityDecision(decision="ALLOW", reason_code="POLICY_ALLOWED")
         return SecurityDecision(decision="DENY", reason_code="POLICY_DENIED")

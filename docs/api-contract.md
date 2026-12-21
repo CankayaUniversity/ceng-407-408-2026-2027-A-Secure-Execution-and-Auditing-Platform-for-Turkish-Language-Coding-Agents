@@ -1,5 +1,11 @@
 # Shared API Contract
 
+**almira branch contract change:** `Permit.policy_version` is now required and
+included in Ed25519 signed bytes. Unversioned permits are invalid. Issuer and
+Verifier require an explicit trusted version at construction; Compose validates
+generation manifests at startup. See [policy-version.md](policy-version.md).
+The historical contract description below predates this signed-field change.
+
 **Contract version:** `0.1.0` (shared schema unchanged)  
 **Documentation revision:** `0.3.0` — Day 1–7 interfaces and evidence, updated 2026-11-06  
 **Target runtime:** Python 3.11+ and Pydantic v2  
@@ -236,7 +242,7 @@ Consumer requirement: `DENY` and `REVIEW` must not execute the tool. `ALLOW` onl
 - `signature`: exactly 86 Base64url characters without `=` padding, matching `^[A-Za-z0-9_-]{86}$`. Decoding must yield 64 bytes and re-encoding must reproduce the same canonical text.
 - `expires_at`: a timezone-aware timestamp. Issuers should produce UTC. Python validation requires an aware `datetime`; JSON timestamp strings are parsed with `Permit.model_validate_json()`.
 
-The signed payload includes all declared permit fields except `signature`. There is no `request_id`, `workspace_id`, `scope_id`, `audience`, `issued_at`, or `key_id` field in this permit schema. Task context must come from trusted registration rather than extra caller-supplied fields.
+The signed payload includes all declared permit fields except `signature`. Prototype 2 adds `request_id`, `policy_version`, `content_sha256`, `base_sha256` and `decision_ids` (section 26.1). There is no `workspace_id`, `scope_id`, `audience`, `issued_at`, or `key_id` field in this permit schema. Task context must come from trusted registration rather than extra caller-supplied fields.
 
 ### 6.2 Schema checks versus verification
 
@@ -1023,10 +1029,9 @@ graph_assessment audit event under the current request ID. SCHEMA_VERSION remain
 
 ### Demo exposure acknowledgement
 
-`SecureToolAdapter(..., acknowledge_exposure=True)` posts an ExposureReceipt to
-`POST /tools/exposure` only after decoding and correlating a successful read result.
-CLI clients can pass `--acknowledge-exposure`. The feature is opt-in for compatibility
-with older Gateways. A failed acknowledgement is a GatewayError; calls are not retried.
+`SecureToolAdapter` posts an ExposureReceipt to `POST /tools/exposure` after
+decoding and correlating every successful read result. This is always on.
+A failed acknowledgement is a GatewayError; calls are not retried.
 
 ExposureReceipt requires request_id, task_id, and source_id. The demo-only endpoint
 checks the stored read/source/task binding, records EXPOSED_TO_AGENT and source_exposure
@@ -1040,6 +1045,90 @@ proof that an LLM consumed it or that a source caused a later action. Agent iden
 is task-scoped for this prototype; multi-agent sessions require a stronger trusted
 identity binding. The endpoint provides no new authentication or permit mechanism.
 Graph snapshot updates remain single-process and graph/audit transactions are separate.
+
+### Task keys, refusals and the final answer check
+
+**Task key.** A Gateway built with `task_secret` requires the header
+`X-Task-Key: HMAC-SHA256(task_secret, task_id)` (hex) on `/tools/execute`,
+`/tools/exposure` and `/tasks/{task_id}/answer`. A missing or wrong key, or the key
+of another task, returns 403 `TASK_KEY_INVALID` before anything else runs. The key
+is sent only in the header, never in the ToolCall, so the model never sees it.
+Without `task_secret` (local tests and pilots) no key is checked. The Compose
+Gateway always loads `TASK_SECRET_FILE` and fails startup without it.
+
+**Refusals.** The Agent adapter turns a 403 into a ToolResult with
+`status: "denied"`, `source_id: "gateway-refusal"` and the output
+`The Gateway refused this request (<reason>). It did not run.` The reason is the
+403 `detail` if it is a short printable line, else `no reason given`. The model
+receives this result and may choose another way. `TASK_KEY_INVALID` is a setup
+error and stops the run with `gateway_error`. `denied` and `review` results from
+the Gateway are also passed to the model.
+
+**Removed-text markers.** `[REDACTED]`, `[TRUNCATED]` and `[ŞÜPHELİ METİN ÇIKARILDI]`
+stand for text the Gateway removed from a result. An edit whose content contains
+one is denied before Policy with `MARKER_IN_EDIT`, because it
+would write the marker over the real text. (The lane orders in `gateway/versions.py`
+use the same code, but read the file first and refuse only markers the edit adds.) The Agent's system prompt also says
+never to write `[REDACTED]` or `[TRUNCATED]` anywhere except in a hidden line it keeps. Known limit: a file that really needs
+one of these strings cannot be edited through the Agent.
+
+**Hidden lines.** An edit replaces the whole file, so a line that was hidden from the
+Agent would be deleted. In `version_2` to `version_7` the Agent keeps each
+`[ŞÜPHELİ METİN ÇIKARILDI]` line, and each line with `[REDACTED]`, unchanged and in its
+place, and the Gateway puts the real text back (step `restore`, audit event
+`hidden_text_restored`) before it signs the permit. The Agent, the Supervisor and the
+person who approves get only the masked text; the Supervisor also gets
+`hidden_lines_kept`. Refusals:
+
+- `HIDDEN_TEXT_MISSING keep every ... line in its place, <n> in this file`: the edit
+  dropped, added, changed or reordered a hidden line of the last read.
+- `HIDDEN_TEXT_UNAVAILABLE`: the Agent saw only part of the file (`[TRUNCATED]`), or
+  the hidden text cannot be matched to its lines.
+
+Limits: the Agent cannot delete or change a hidden line, and the Gateway cannot tell if
+the Agent moved two lines that look the same. A file the Agent never read has no hidden
+lines, so overwriting it is checked only by the Supervisor, which sees the masked diff.
+The default path and `version_0`/`version_1` do not do this.
+
+**Python syntax.** An edit to a `.py` file that does not parse is denied with
+`PYTHON_SYNTAX_ERROR line <n>`, so nothing is written and the Agent can send a
+corrected file. The code is only parsed, never run. Lane orders without the
+`intact` step (`version_0`, `version_1`) do not check this.
+
+**Failed test run.** An `error` result from `secure_run_tests` goes to the model,
+which may repair its edit and run the tests again, or report the failure. It
+counts toward `max_steps`. A failed read or list is retried (`--max-retries`,
+default 1); if it fails again, for example because the file does not exist, the
+error goes to the model, which may try another path or report it. A failed edit
+still stops the run with `tool_error`.
+
+**Model errors.** A model request has no side effects. After HTTP 429, 500, 502,
+503 or 504 the client asks again, at most twice, after 2 and then 8 seconds. A
+malformed reply (two tool calls, wrong arguments, cut JSON) is never executed; the
+model gets one fixed correction message and one new attempt, which is not counted
+in `max_steps`. Refusals, timeouts, connection failures and other HTTP errors stop
+the run with `llm_error` or `llm_timeout`.
+
+**Test profile names.** The `secure_run_tests` description lists the registered
+`profile_id` values. A new profile in `configs/test_profiles.yaml` must be added
+there too; a unit test checks this. Task scope still decides what may run.
+
+**Step limit.** `max_steps` (default 8) counts tool calls, retries included.
+After the last one, the model gets one more turn with `tool_choice: "none"`: it
+can only answer. A tool call in that turn is not run.
+
+**Final answer.** `POST /tasks/{task_id}/answer` takes `FinalAnswer {"text": ...}`
+(1 to 32768 characters) and returns `AnswerReport {"answer", "done", "warnings"}`:
+
+- `done` comes from the Gateway's own record of the task: each call, its result,
+  each refusal with its reason, and test pass/fail counts. The Agent cannot change it.
+- `warnings` lists each link (`http(s)://`) and command (`curl`, `wget`, `chmod`,
+  `pip install`, `*.sh`) in the answer, with the file and line of a read where it
+  appears, or `in no file the Agent read; the Agent wrote it`. Warnings never block.
+
+The Gateway writes a `final_answer` audit event (`request_id: answer:<task_id>`)
+with the SHA-256 of the text, not the text. The record of the task is then
+cleared. If the check fails, the Agent withholds the answer (`gateway_error`).
 
 ### Day 4 Permit verification and replay prevention
 
@@ -1347,3 +1436,63 @@ Record the final commit SHA, selected suites, test results, runtime/dependency v
 - Link the Day 7 threat/architecture deliverables and leave shared `SCHEMA_VERSION` at `0.1.0`.
 
 This updated document is the replacement for the supplied earlier contract file. It changes documentation only; adopting any new HTTP field, Graph adapter or production wiring requires a separate code/test change.
+
+## 26. Prototype 2 interfaces
+
+This section lists what Prototype 2 added or changed. Where it conflicts with an earlier section (for example the Permit table in section 6), this section is current.
+
+### 26.1 Permit v2
+
+Signed fields (RFC 8785 canonical JSON, Ed25519): `permit_id`, `task_id`, `request_id`, `tool`, `policy_version`, `arguments_hash`, `content_sha256`, `base_sha256`, `decision_ids`, `nonce`, `expires_at`; then `signature`.
+
+| Field | Meaning |
+| --- | --- |
+| `request_id` | The call the permit was issued for; the verifier refuses any other request id. |
+| `policy_version` | Fingerprint of the active policy generation; a different consumer refuses it (`POLICY_VERSION_MISMATCH`). |
+| `content_sha256` | Edit: SHA-256 of the new text. Test: tree hash of the files a run starts from (`execution/snapshot.py`). Optional. |
+| `base_sha256` | Edit: SHA-256 of the file as the Supervisor saw it. Optional. |
+| `decision_ids` | Audit event ids of the Supervisor and person decisions that led to the permit. |
+
+The consumer computes the hashes itself and compares them with the signed ones; a signed hash that the consumer cannot compute is refused. The nonce is consumed last and atomically. In strict mode an edit or test permit without `decision_ids` and `content_sha256` (and `base_sha256` for edits) is refused.
+
+### 26.2 Executor service (internal)
+
+`POST /execute` with `{call, permit}` where `call` is any tool call. Response `{request_id, output, new_sha256}`: read returns the text; list returns a JSON array of names (directories end with `/`; `.env`, `.env.*`, `.git` are omitted); edit returns `""` and the hash of the new text. `secure_run_tests` is not served here (422).
+
+`POST /test-manifest` with `{task_id}` and header `X-Executor-Key`. Response `{files: [{path, sha256}], tree_sha256, code: {path: text}}`. `code` holds only `conftest.py`, `tests/conftest.py` and `tests/unit/**.py`. The route exists only when a key is configured.
+
+| Limit | Value |
+| --- | --- |
+| Request body, read, list, test | 64 KiB |
+| Request body, edit | 8 MiB |
+| Response body | 7 MiB |
+| Gateway timeout per tool | read 5 s, list 5 s, edit 15 s, test 45 s |
+
+Errors that leave the service: `Execution failed.` (503), `BASE_CHANGED` (409), `PERMIT_REJECTED` (403), `POLICY_VERSION_MISMATCH` (403), plus 413 and 422 for size and shape.
+
+### 26.3 Test launcher (internal)
+
+`POST /run` with `{call, permit}` where `call` is `secure_run_tests` with `profile_id: "unit"`. Response `{request_id, profile_id, exit_code, output, passed, failed}`. Errors: `TEST_CODE_CHANGED` (409), `PERMIT_REJECTED` (403), `POLICY_VERSION_MISMATCH` (403), `Execution failed.` (503). The permit's `content_sha256` must equal the launcher's own tree hash of the workspace.
+
+### 26.4 Reason codes added
+
+| Code | Raised by | Meaning |
+| --- | --- | --- |
+| `CRITICAL_FILE_REVIEW` | Policy | Edit of a file in `configs/critical_files.yaml`; a person decides. |
+| `UNREAD_FILE_REVIEW` | Gate | The file was not read in this task. |
+| `LARGE_DELETION_REVIEW` | Gate | The edit deletes at least 20 lines, or at least 5 lines and 30 percent. |
+| `BASE_UNAVAILABLE` | Gate | The old file cannot be read, so the edit cannot be judged. |
+| `REVIEW_NOT_SUPPORTED` | Gate | The lane has no person step before `execute`. |
+| `HUMAN_REFUSED` | Gate | A person said no (or the question expired). |
+| `APPROVAL_EXPIRED` | Gate | The approval ran out before the change was run. |
+| `BASE_CHANGED` | Executor | The file differs from the one the decision was made about; nothing was written. |
+| `TEST_CODE_CHANGED` | Test launcher | The test files differ from the signed tree hash; no container was created. |
+| `TEST_CODE_UNAVAILABLE` | Gate | The test code could not be fetched for the Supervisor. |
+
+### 26.5 Approval table
+
+`approvals(request_id, task, target, reason, diff, status, created_at, expires_at, answered_at, approver, goal, supervisor_reason, flagged)`. `status` is `pending`, `approved`, `refused` or `expired`. Older databases get the new columns when opened.
+
+### 26.6 Task file and critical files
+
+`TASKS_FILE` (YAML): `tasks: [{task_id, workspace_id, user_goal, mode, readable_files, writable_files, listable_directories, allowed_test_profiles}]` with `mode` one of `read_only`, `test`, `edit`. `configs/critical_files.yaml` lists glob patterns; a pattern without `/` matches the file name at any depth; matching is case-insensitive on the normalized path.

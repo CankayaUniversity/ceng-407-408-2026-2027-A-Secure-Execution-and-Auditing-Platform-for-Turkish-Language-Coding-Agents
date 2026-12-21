@@ -93,8 +93,7 @@ def local_gateway(app):
                 time.sleep(0.02)
             if not server.started:
                 raise RuntimeError("Pilot Gateway did not start.")
-            yield SecureToolAdapter(f"http://127.0.0.1:{listener.getsockname()[1]}",
-                                    acknowledge_exposure=True)
+            yield SecureToolAdapter(f"http://127.0.0.1:{listener.getsockname()[1]}")
         finally:
             server.should_exit = True
             thread.join(10)
@@ -153,7 +152,7 @@ def run_condition(directory, scenario, readme, config, all_tools):
                           policy_path=ROOT / "configs/casbin_policy.csv")
     key = Ed25519PrivateKey.generate()
     executor = PilotExecutor(registry=registry, workspace_roots={"workspace": workspace},
-                             permit_verifier=PermitVerifier(key.public_key(), directory / "nonce.db"))
+                             permit_verifier=PermitVerifier(key.public_key(), directory / "nonce.db", policy_version=policy.policy_version))
     database = directory / "audit.db"
     app = create_app(database, policy_engine=policy, supervisor=AlignedSupervisor(),
                      demo_executor=executor, demo_private_key=key)

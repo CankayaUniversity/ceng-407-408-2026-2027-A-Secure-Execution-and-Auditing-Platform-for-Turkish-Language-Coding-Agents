@@ -230,12 +230,25 @@ class Permit(ContractModel):
     hashing, signature verification, expiration, and replay checks are external.
     Python input requires a timezone-aware datetime for expires_at; use
     Permit.model_validate_json(...) to parse a timestamp string from JSON.
+
+    policy_version is required and signed. Legacy permits without a version are
+    rejected; it is a deployment activation identity, not SCHEMA_VERSION.
+
+    request_id binds the permit to one request. content_sha256 (EDIT: the new
+    text; TEST: the file-list hash), base_sha256 (EDIT: the file before the edit)
+    and decision_ids (audit event ids of the Supervisor / human decision) are
+    signed too. They are empty for READ and LIST permits.
     """
 
     permit_id: NonEmptyText
     task_id: NonEmptyText
+    request_id: NonEmptyText
     tool: ToolName
+    policy_version: NonEmptyText
     arguments_hash: Sha256Hex
+    content_sha256: Sha256Hex | None = None
+    base_sha256: Sha256Hex | None = None
+    decision_ids: list[NonEmptyText] = Field(default_factory=list)
     nonce: NonEmptyText
     expires_at: AwareDatetime
     signature: Ed25519Signature
@@ -254,6 +267,24 @@ class ToolResult(ContractModel):
     output: str
     source_id: NonEmptyText
     trust_level: TrustLevel
+
+
+class FinalAnswer(ContractModel):
+    """The Agent's last text for the user; the Gateway checks it first."""
+
+    text: NonEmptyText = Field(max_length=DEFAULT_MAX_OUTPUT_BYTES)
+
+
+class AnswerReport(ContractModel):
+    """What the user sees: the answer, the Gateway's own record, and warnings.
+
+    done comes from the Gateway's record, not from the Agent. Each warning names
+    a link or command in the answer and where it came from. Warnings never block.
+    """
+
+    answer: str
+    done: list[str]
+    warnings: list[str]
 
 
 class AuditEvent(ContractModel):

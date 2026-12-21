@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import difflib
+import re
 
-from secure_agent.security.supervision.models import split_lines
+_LINE_SPLIT = re.compile(r"(\r\n|\n|\r)")
+
+
+def split_lines(text: str) -> list[str]:
+    """\r\n, \n and \r end a line; a final empty line counts."""
+    return _LINE_SPLIT.split(text)[0::2]
 
 CONTEXT = 3
 MAX_ROWS = 2_000

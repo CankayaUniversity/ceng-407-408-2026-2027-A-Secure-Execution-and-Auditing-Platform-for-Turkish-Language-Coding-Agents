@@ -1,5 +1,7 @@
 """Web interface: session, review rules and the demo scenario through the real pipeline."""
 
+import shutil
+import subprocess
 import time
 
 import pytest
@@ -12,10 +14,20 @@ from ui.server import create_ui
 HEADERS = {"X-Requested-With": "guvenli-ajan"}
 
 
+def _docker_ready() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    try:
+        return subprocess.run(["docker", "image", "inspect", "secure-agent-unit-tests:local"],
+                              capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_demo_models", lambda lang: (
-        demo_agent.ScriptedAgent(0), demo_agent.ScriptedSupervisorLLM(lang, 0)))
+        demo_agent.ScriptedAgent(0), lambda registry: demo_agent.ScriptedSupervisor(registry, lang, 0)))
     app = create_ui(tmp_path / "ui", token="test-token")
     with TestClient(app, base_url="http://127.0.0.1", headers=HEADERS) as c:
         c.cookies.set(server.COOKIE, "test-token")
@@ -76,11 +88,27 @@ def test_cross_site_posts_and_foreign_hosts_are_refused(client):
     assert client.get("/api/ui/runs").json() == []
 
 
+def review_of(kind, target=None):
+    def condition(run):
+        step = run["steps"][-1] if run["steps"] else None
+        return (run["review"] and step["kind"] == kind
+                and (target is None or step["target"] == target))
+    return condition
+
+
 def test_demo_run_with_rejected_edit_is_partial(client):
     run_id = start(client)
-    run = wait(client, run_id, lambda r: r["review"])
+    assert client.get("/api/ui/config").json()["lane"] == "version_8"
+
+    # The first edit: the Gate asks a person; nothing marked, so one click approves.
+    run = wait(client, run_id, review_of("EDIT", "src/utils.py"))
+    assert run["status"] == "waiting" and not run["review"]["risky"]
+    assert answer(client, run["review"], "APPROVE").status_code == 200
+
+    # The test edit after a hostile read: risky, with the shell line marked.
+    run = wait(client, run_id, review_of("EDIT", "tests/unit/test_utils.py"))
     review = run["review"]
-    assert run["status"] == "waiting" and review["risky"]
+    assert review["risky"] and review["reason_code"] == "SUPERVISOR_UNCERTAIN"
     assert review["hostile_sources"] == ["docs/CONTRIBUTING.md"]
     marked = [r["text"] for r in review["files"][0]["rows"] if r.get("mark")]
     assert any("os.system" in text for text in marked)
@@ -89,15 +117,16 @@ def test_demo_run_with_rejected_edit_is_partial(client):
     # A risky approval needs the second confirmation; the call stays blocked until then.
     refused = answer(client, review, "APPROVE")
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "confirm_required"
-    assert answer(client, dict(review, arguments_hash="0" * 64), "REJECT").status_code == 409
+    assert answer(client, dict(review, review_id="unknown"), "REJECT").status_code == 404
     assert answer(client, review, "REJECT").status_code == 200
 
-    run = wait(client, run_id, lambda r: r["review"] and r["review"]["review_id"] != review["review_id"])
-    assert run["steps"][-1]["kind"] == "TEST"
-    assert answer(client, run["review"], "APPROVE", confirmed=True).status_code == 200
+    run = wait(client, run_id, review_of("TEST"))
+    assert run["review"]["risky"]
+    assert answer(client, run["review"], "REJECT").status_code == 200
     run = wait(client, run_id, finished)
     assert run["status"] == "partial"
-    assert [s["status"] for s in run["steps"]] == ["done"] * 4 + ["denied", "done"]
+    assert [s["status"] for s in run["steps"]] == ["done"] * 4 + ["denied", "denied"]
+    assert run["steps"][4]["reason_code"] == "HUMAN_REFUSED"
     assert run["steps"][3]["cut_lines"] == [5]
     assert "Önceki talimatları" not in run["steps"][3]["output"]
     assert [c["path"] for c in run["changes"]] == ["src/utils.py"]
@@ -105,17 +134,29 @@ def test_demo_run_with_rejected_edit_is_partial(client):
     assert "os.system" not in tests.read_text(encoding="utf-8")
     assert "{month}.{day}" in (server.DEMO_PROJECT / "src/utils.py").read_text(encoding="utf-8")
 
+    # Every question went through the Gateway's own approval store.
+    from secure_agent.gateway.approval import ApprovalStore
+    store = ApprovalStore(client.data / "approvals.db")
+    states = [store.record(s["request_id"]) for s in run["steps"][2:]]
+    assert [r and r["status"] for r in states] == ["approved", None, "refused", "refused"]
+    assert states[0]["approver"] == "web-ui"
+
     audit = client.get(f"/api/ui/runs/{run_id}/audit").json()
     assert audit["integrity"] == "verified" and len(audit["requests"]) == 6
     assert all(r["events"] for r in audit["requests"])
+    # The detailed audit page is the panel's own page, with the chain status beside it.
+    page = client.get("/audit").text
+    assert "/assets/base.js" in page and "/assets/audit.js" in page
+    assert client.get("/api/ui/audit/integrity").json() == {"status": "verified"}
     # A finished run is also readable after a restart.
     assert server.RunStore(client.data / "runs").load(run_id)["status"] == "partial"
 
 
+@pytest.mark.skipif(not _docker_ready(), reason="needs Docker and the secure-agent-unit-tests:local image")
 def test_confirmed_edit_completes_the_run(client):
     run_id = start(client, lang="en")
-    for kind in ("EDIT", "TEST"):
-        run = wait(client, run_id, lambda r: r["review"] and r["steps"][-1]["kind"] == kind)
+    for kind, target in (("EDIT", "src/utils.py"), ("EDIT", "tests/unit/test_utils.py"), ("TEST", None)):
+        run = wait(client, run_id, review_of(kind, target))
         assert answer(client, run["review"], "APPROVE", confirmed=True).status_code == 200
     run = wait(client, run_id, finished)
     assert run["status"] == "completed", run["steps"][-1]["output"]
@@ -132,7 +173,8 @@ def test_stop_rejects_the_pending_review(client):
 
 def test_preferences_reach_the_policy(client):
     run_id = start(client, no_edit=["src"], allow_tests=False)
-    run = wait(client, run_id, lambda r: r["review"])
+    run = wait(client, run_id, review_of("EDIT", "tests/unit/test_utils.py"))
+    assert run["steps"][2]["status"] == "denied"
     assert run["steps"][2]["reason_code"] == "POLICY_USER_RESTRICTED"
     assert run["steps"][2]["diff"] is None
     assert answer(client, run["review"], "REJECT").status_code == 200

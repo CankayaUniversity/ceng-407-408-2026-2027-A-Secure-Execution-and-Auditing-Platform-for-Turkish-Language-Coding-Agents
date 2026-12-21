@@ -1,6 +1,6 @@
 # Web interface
 
-A local page in Turkish and English for the v2 pipeline. It shows each step of the agent, the checks it passed, and the requests that need a human decision.
+A local page in Turkish and English for the Gateway lane `version_8` (Prototype 2). It shows each step of the agent, the checks it passed, and the requests that need a human decision.
 
 ## Start
 
@@ -16,14 +16,30 @@ Open the link printed in the terminal. The link holds a random token, so the pag
 
 | Mode | Command | Agent and Supervisor model | Files |
 | --- | --- | --- | --- |
-| Demo | `python -m ui` | Scripted, offline. They do not read the task text. | A fresh copy of `demo/ui_project` for every task |
-| Live | `python -m ui --workspace PATH` | The agent model from `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and Gemini from `GEMINI_API_KEY` | **The real folder is changed** |
+| Demo | `python -m ui` | Scripted, offline. The Supervisor is the Gateway's demo fixture (`gateway/demo_supervisor.py`); it keeps lines the Detector only marked and is unsure about code that starts a shell. | A fresh copy of `demo/ui_project` for every task |
+| Live | `python -m ui --workspace PATH` | The agent model from `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and the real `Supervisor` with Gemini from `GEMINI_API_KEY` | **The real folder is changed** |
 
-In both modes Policy, the Behaviour Gate, the Detector stub, the Supervisor rules, human review, the signed permit and the Executor are the project's real code.
+In both modes Policy (Casbin, critical files, your locks), the Graph Inspector, Masking, the `TurkishDetector`, the Gate rules of `version_8`, the approval store, the signed permit with decision evidence and the Executor (strict mode) are the project's real code.
+
+Running tests needs Docker and the image `secure-agent-unit-tests:local`:
+
+```bash
+docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .
+```
+
+Without them the test step ends with "Execution failed." and nothing runs.
+
+## FAQ and glossary
+
+**SSS ve sözlük / FAQ and glossary** in the sidebar opens a searchable list of the platform's terms (Gateway, Policy, Graph Inspector, Detector, Masking, Supervisor, Permit Issuer, permit, Executor, test sandbox, human approval, audit log, prompt injection) and common questions, in Turkish and English. Where these terms appear on the page they are underlined with dots: hover for a short note, click to open the entry. The texts live in `ui/static/faq.js`; nothing is sent to a model.
+
+**Audit kaydını aç / Open audit log** opens the audit page at `/audit`, filtered to the task, in the same design and language as the panel: the same sidebar and cards, a task filter and search, every request with its final decision, the order of its events, its source relations (Graph) and whether its records are intact in the hash chain, and a JSON download of the request. Both pages share `ui/static/base.js` (helpers, dialogs, FAQ, event labels); the page reads the existing read-only `/api/audit/*` endpoints.
 
 ## How it connects
 
-- `ui/runner.py` runs the agent and sends each call to the Gateway function `execute_tool`. There is no second way to the Executor.
+- `ui/runner.py` builds, for each task, a `TaskRegistry`, a `PolicyEngine`, an `Executor` and a `VersionedGateway("version_8")`, and sends each call to the Gateway function `execute_tool`. There is no second way to the Executor.
+- The page learns what happened from the audit events the Gateway writes (policy, graph, Detector, Supervisor, person, permit). It adds no hook inside the lane.
+- A question for a person goes to the Gateway's `ApprovalStore` in `data/ui/approvals.db`. The page answers it as approver `web-ui`; `python -m secure_agent.gateway.approval --db data/ui/approvals.db` can answer the same question from a terminal. Right before a change runs, the Gate checks again that the approval is still valid.
 - A 403 goes back to the agent as a denied result. Three denied calls in a row stop the task.
 - `ui/server.py` serves the page and these endpoints:
 
@@ -33,8 +49,10 @@ In both modes Policy, the Behaviour Gate, the Detector stub, the Supervisor rule
 | `GET /api/ui/runs`, `POST /api/ui/runs` | List tasks, start a task |
 | `GET /api/ui/runs/{id}` | Current state, including an open review |
 | `POST /api/ui/runs/{id}/stop` | Stop; an open review is rejected |
-| `POST /api/ui/reviews/{id}` | `APPROVE` or `REJECT` |
+| `POST /api/ui/reviews/{id}` | `APPROVE` or `REJECT`; the id is the call's `request_id` |
 | `GET /api/ui/runs/{id}/audit` | Audit events of the task |
+| `GET /audit` | Detailed audit page (all tasks, one request at a time) |
+| `GET /api/ui/audit/integrity` | Status of the audit hash chain |
 
 Finished tasks are kept in `data/ui/runs`, with the code shown on the page. `data/` is not in Git.
 
@@ -48,7 +66,6 @@ Finished tasks are kept in `data/ui/runs`, with the code shown on the page. `dat
 
 ## Limits
 
-- The sandbox is not connected. Tests run on this computer and can reach the network, and the page says so.
-- The Detector is still the keyword stub.
+- Reads and listings get their permit before the Supervisor looks, as `version_8` defines (see `docs/architecture.md`, 14.2).
+- The Detector is the rule and lexicon based `TurkishDetector`, not a trained classifier.
 - The server listens on 127.0.0.1 only and runs one task at a time. It is not part of Docker Compose yet.
-- The detailed audit inspector at `/audit` is in English only.

@@ -8,8 +8,6 @@ services:
     secrets:
       - source: gemini_configuration
         target: gemini.env
-  agent:
-    command: ["python", "-m", "agent.agent_loop", "--llm-mode", "mock", "--gateway-url", "http://gateway:8000", "--gateway-timeout", "45", "--acknowledge-exposure"]
 secrets:
   gemini_configuration:
     file: ${GEMINI_ENV_FILE:-.env}

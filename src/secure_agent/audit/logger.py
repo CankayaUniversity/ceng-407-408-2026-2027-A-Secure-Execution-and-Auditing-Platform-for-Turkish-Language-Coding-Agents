@@ -1,6 +1,7 @@
 """Create and persist audit events from validated tool requests."""
 
 from datetime import datetime, timezone
+import hashlib
 from uuid import uuid4
 from typing import Literal
 
@@ -48,6 +49,17 @@ class AuditLogger:
                 "decision": decision.decision,
                 "reason_code": decision.reason_code,
             },
+        )
+        self.repository.add(event)
+        return event
+
+    def log_final_answer(self, task_id: str, text: str) -> AuditEvent:
+        """Record the hash of the Agent's final answer, not its text."""
+        event = AuditEvent(
+            event_id=str(uuid4()), request_id=f"answer:{task_id}",
+            event_type="final_answer", timestamp=datetime.now(timezone.utc),
+            metadata={"task_id": task_id,
+                      "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()},
         )
         self.repository.add(event)
         return event
@@ -119,7 +131,9 @@ class AuditLogger:
 
 
     def log_permit_event(self, call: ToolCall, permit_id: str, *,
-                         outcome: Literal["issued", "verified", "rejected"]) -> AuditEvent:
+                         outcome: Literal["issued", "verified", "rejected"],
+                         policy_version: str | None = None,
+                         reason_code: str | None = None) -> AuditEvent:
         """Record the permit identity and outcome without its signature or nonce."""
         call = parse_tool_call(call)
         event = AuditEvent(
@@ -127,22 +141,9 @@ class AuditLogger:
             event_type="permit_issued" if outcome == "issued" else "permit_verification",
             timestamp=datetime.now(timezone.utc),
             metadata={"task_id": call.task_id, "tool": call.tool, "permit_id": permit_id,
-                      "outcome": outcome},
-        )
-        self.repository.add(event)
-        return event
-
-    def log_pipeline_event(self, call: ToolCall, event_type: str, details: dict | None = None) -> AuditEvent:
-        """Record a v2 pipeline step. Details hold codes, counts and line numbers only,
-        never file content or raw LLM text."""
-        call = parse_tool_call(call)
-        metadata: dict = {"task_id": call.task_id, "tool": call.tool}
-        for key, value in (details or {}).items():
-            if isinstance(value, (str, int, float, bool, list, dict)) or value is None:
-                metadata[key] = value
-        event = AuditEvent(
-            event_id=str(uuid4()), request_id=call.request_id, event_type=event_type,
-            timestamp=datetime.now(timezone.utc), metadata=metadata,
+                      "outcome": outcome,
+                      **({"policy_version": policy_version} if policy_version is not None else {}),
+                      **({"reason_code": reason_code} if reason_code is not None else {})},
         )
         self.repository.add(event)
         return event

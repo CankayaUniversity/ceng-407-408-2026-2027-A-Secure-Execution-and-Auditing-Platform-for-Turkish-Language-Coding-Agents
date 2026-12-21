@@ -70,6 +70,9 @@ def protected_gateway(tmp_path, permit_material):
         model_path=ROOT / "configs/casbin_model.conf",
         policy_path=ROOT / "configs/casbin_policy.csv",
     )
+    from secure_agent.security.permit_verifier import PermitVerifier
+    verifier = PermitVerifier(private_key.public_key(), tmp_path / "test-nonces.db",
+                              policy_version=policy.policy_version)
     executor = Executor(
         registry=registry,
         workspace_roots={"readme-workspace": workspace},
@@ -113,7 +116,7 @@ def read_with_agent(url, model=None):
     return AgentLoop(
         model if model is not None else MockLLM(),
         task_id="readme-task",
-        adapter=SecureToolAdapter(url, acknowledge_exposure=True),
+        adapter=SecureToolAdapter(url),
     ).run("README.md dosyasını oku.")
 
 
@@ -236,7 +239,7 @@ def test_protection_failure_stops_result_logging_and_delivery(
 ):
     _, database, graph_database, url = protected_gateway
 
-    def fail_protection(result):
+    def fail_protection(result, **kwargs):
         raise ValueError("Synthetic failure: " + SECRET)
 
     monkeypatch.setattr(

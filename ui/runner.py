@@ -1,8 +1,12 @@
-"""Run one task through the v2 pipeline and keep a snapshot the page can show.
+"""Run one task through the Gateway lane version_8 and keep a snapshot the page can show.
 
 The agent only proposes calls. Each call uses the Gateway's own execute_tool route
-function in-process, so the UI adds no second path to the Executor. A 403 is passed
-back to the agent as a denied result and the agent may propose something else.
+function in-process, with app.state.versioned set to a VersionedGateway("version_8"), so
+the UI adds no second path to the Executor. A 403 is passed back to the agent as a
+denied result and the agent may propose something else.
+
+Questions for a person go through the Gateway's ApprovalStore (gateway/approval.py), the
+same store the command line and approval_api answer. The page is one more way to answer.
 """
 
 from __future__ import annotations
@@ -28,16 +32,25 @@ from secure_agent.common.schemas import Task, ToolResult, WorkspacePath
 from secure_agent.execution.executor import Executor
 from secure_agent.execution.filesystem import WorkspaceFileSystem
 from secure_agent.execution.test_runner import TestRunner
-from secure_agent.gateway.pipeline import SecurityPipeline, route
+from secure_agent.gateway.answer_check import TaskJournal
+from secure_agent.gateway.approval import ApprovalStore
 from secure_agent.gateway.routes import execute_tool
-from secure_agent.provenance.models import ExposureReceipt
-from secure_agent.security.human_review import ReviewBroker
+from secure_agent.gateway.versions import VersionedGateway
+from secure_agent.security.critical_files import CriticalFiles
+from secure_agent.security.permit_verifier import PermitVerifier
 from secure_agent.security.policy_engine import PolicyEngine
-from secure_agent.security.supervision.service import SupervisorService
 from secure_agent.tasks.registry import TaskRegistry
 from secure_agent.tasks.scope import TaskScope
 
 from .diffing import count_changes, diff_rows
+
+LANE = "version_8"
+_KIND = {"secure_read_file": "READ", "secure_list_files": "LIST",
+         "secure_edit_file": "EDIT", "secure_run_tests": "TEST"}
+# Review reasons that need a second confirmation before approving.
+RISKY_REASONS = frozenset({"DETECTOR_ATTACK_REVIEW", "HOSTILE_SOURCE_REVIEW",
+                           "DELAYED_PAYLOAD_REVIEW", "CREDENTIAL_REVIEW"})
+_STATE = {"approved": "APPROVED", "refused": "REJECTED", "expired": "TIMEOUT"}
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_STEPS = 25
@@ -101,17 +114,64 @@ def expand_restrictions(patterns: Iterable[str], files: list[str]) -> list[str]:
     return sorted(out)
 
 
-class _EventAuditLogger(AuditLogger):
-    """Report permit events to the page after they are stored."""
+class _Tap:
+    """Pass every audit event to the store, then show it on the page.
 
-    def __init__(self, repository, emit: Callable[[str, dict[str, Any]], None]) -> None:
-        super().__init__(repository)
+    The Gateway writes all its decisions as audit events, so the page needs no hook
+    of its own inside the lane.
+    """
+
+    def __init__(self, repository, emit: Callable[[Any], None]) -> None:
+        self._repository = repository
         self._emit_ui = emit
 
-    def log_permit_event(self, call, permit_id, *, outcome):
-        event = super().log_permit_event(call, permit_id, outcome=outcome)
-        self._emit_ui("permit_" + outcome, {})
-        return event
+    def add(self, event) -> None:
+        self._repository.add(event)
+        self._emit_ui(event)
+
+    def __getattr__(self, name: str):
+        return getattr(self._repository, name)
+
+
+class Approval:
+    """Ask the shared ApprovalStore and tell the page while the question is open."""
+
+    def __init__(self, store: ApprovalStore, emit: Callable[[str, dict[str, Any]], None]) -> None:
+        self._store = store
+        self._emit = emit
+        self._lock = threading.Lock()
+        self.current: dict[str, Any] | None = None
+
+    def ask(self, *, request_id: str, task: str, target: str, reason: str, diff: str,
+            goal: str = "", supervisor_reason: str = "", flagged: str = "") -> bool:
+        with self._lock:
+            self.current = {"request_id": request_id, "target": target, "reason": reason,
+                            "diff": diff, "supervisor_reason": supervisor_reason,
+                            "flagged": flagged, "asked_at": time.monotonic()}
+        self._emit("review_requested", {"reason_code": reason})
+        try:
+            approved = self._store.ask(request_id=request_id, task=task, target=target,
+                                       reason=reason, diff=diff, goal=goal,
+                                       supervisor_reason=supervisor_reason, flagged=flagged)
+        finally:
+            with self._lock:
+                self.current = None
+        state = _STATE.get(self._store.status(request_id) or "", "REJECTED")
+        if state == "APPROVED" and not approved:
+            state = "TIMEOUT"           # answered yes, but too late to count
+        self._emit("review_resolved", {"state": state})
+        return approved
+
+    def valid(self, request_id: str) -> bool:
+        return self._store.still_valid(request_id)
+
+    def answer(self, request_id: str, approved: bool, actor: str) -> bool:
+        return self._store.answer(request_id, "approved" if approved else "refused", actor)
+
+    def refuse_open(self, actor: str) -> None:
+        current = self.current
+        if current is not None:
+            self._store.answer(current["request_id"], "refused", actor)
 
 
 @dataclass(frozen=True)
@@ -120,8 +180,9 @@ class Services:
 
     audit_repository: Any
     provenance_recorder: Any
-    permit_verifier: Any
+    nonce_path: Path
     private_key: Any
+    approvals_path: Path
 
 
 @dataclass
@@ -151,7 +212,8 @@ def _public(step: dict[str, Any]) -> dict[str, Any]:
 class TaskRunner:
     def __init__(
         self, *, goal: str, workspace: Path, workspace_name: str, services: Services,
-        agent: Any, supervisor_llm: Any, detector: Any, mode: str, lang: str = "tr",
+        agent: Any, supervisor: Callable[[TaskRegistry], Any], detector: Any, mode: str,
+        lang: str = "tr",
         no_edit: Iterable[str] = (), no_read: Iterable[str] = (), allow_tests: bool = True,
         review_timeout: float = 120.0, on_finish: Callable[[Run], None] | None = None,
     ) -> None:
@@ -160,6 +222,7 @@ class TaskRunner:
                        lang=lang, created_at=time.time())
         self._lock = threading.RLock()
         self._started = time.monotonic()
+        self.approval_timeout = review_timeout
         self._stop = threading.Event()
         self._agent = agent
         self._on_finish = on_finish
@@ -185,23 +248,25 @@ class TaskRunner:
         policy.set_task_restrictions(run_id, no_read=expand_restrictions(no_read, files),
                                      no_edit=expand_restrictions(no_edit, files))
         self._policy = policy
-        self.broker = ReviewBroker(timeout_seconds=review_timeout)
-        self._service = SupervisorService(
-            registry=registry, llm_client=supervisor_llm, detector=detector,
-            graph_provider=services.provenance_recorder.snapshot)
-        logger = _EventAuditLogger(services.audit_repository, self._event)
-        state = SimpleNamespace(
-            audit_logger=logger,
-            orchestrator=SecurityPipeline(policy, self._service, logger, self.broker,
-                                          lambda _task, name, data: self._event(name, data)),
-            demo_executor=Executor(
-                permit_verifier=services.permit_verifier, registry=registry,
-                workspace_roots={run_id: workspace},
-                test_runners={run_id: TestRunner(workspace, ROOT / "configs/test_profiles.yaml")}),
-            demo_private_key=services.private_key,
-            provenance_recorder=services.provenance_recorder,
-        )
-        self._request = SimpleNamespace(app=SimpleNamespace(state=state))
+        self._goal = goal
+        self.hostile: list[str] = []
+        self.approval = Approval(ApprovalStore(services.approvals_path, timeout=review_timeout),
+                                 self._event)
+        executor = Executor(
+            permit_verifier=PermitVerifier(services.private_key.public_key(), services.nonce_path,
+                                           policy_version=policy.policy_version),
+            registry=registry,
+            workspace_roots={run_id: workspace}, require_decision=True,
+            test_runners={run_id: TestRunner(workspace, ROOT / "configs/test_profiles.yaml")})
+        self._executor = executor
+        logger = AuditLogger(_Tap(services.audit_repository, self._audit_event))
+        self._gateway = VersionedGateway(
+            LANE, policy=policy, supervisor=supervisor(registry), audit_logger=logger,
+            recorder=services.provenance_recorder, private_key=services.private_key,
+            executor=executor, detector=detector, approve=self.approval.ask,
+            goal_of=lambda _task: goal, approval_valid=self.approval.valid)
+        state = SimpleNamespace(versioned=self._gateway, task_secret=None, journal=TaskJournal())
+        self._request = SimpleNamespace(app=SimpleNamespace(state=state), headers={})
         self._thread = threading.Thread(target=self._main, name=f"ui-run-{run_id[:8]}", daemon=True)
 
     # ---- control ---------------------------------------------------------------
@@ -219,11 +284,10 @@ class TaskRunner:
     def stop(self) -> None:
         """Stop before the next step; a pending review is rejected, never approved."""
         self._stop.set()
-        for review in self.broker.pending():
-            try:
-                self.broker.resolve(review.review_id, "REJECT", actor="stop")
-            except Exception:
-                pass  # it was answered or timed out in the meantime
+        try:
+            self.approval.refuse_open("stop")
+        except Exception:
+            pass  # it was answered or timed out in the meantime
 
     # ---- snapshot --------------------------------------------------------------
 
@@ -234,37 +298,97 @@ class TaskRunner:
                              for step in self.run.steps]
             data["elapsed"] = (self.run.duration if self.run.duration is not None
                                else time.monotonic() - self._started)
-        pending = self.broker.pending() if self.run.status == "waiting" else []
-        data["review"] = self._review(pending[0]) if pending else None
+        current = self.approval.current if self.run.status == "waiting" else None
+        data["review"] = self._review(current) if current else None
         return data
 
-    def _review(self, review) -> dict[str, Any]:
-        payload = review.payload
-        marked, attack = payload.get("marked_lines") or {}, payload.get("attack_lines") or {}
-        graph = payload.get("graph") or {}
-        if payload["tool"] == "secure_edit_file":
-            contents = {payload["arguments"]["path"]: payload["arguments"]["content"]}
-        else:
-            contents = self._service.context.edited_files(review.task_id)
+    def _review(self, current: dict[str, Any]) -> dict[str, Any]:
+        step = self.run.steps[-1]
+        marks = _flagged_lines(current["flagged"])
         files = []
-        for path, content in sorted(contents.items()):
-            marks = {n: "suspicious" for n in marked.get(path, [])}
-            marks.update({n: "attack" for n in attack.get(path, [])})
-            old = self._originals.get(path, "")
-            if payload["tool"] == "secure_edit_file":
-                old = self._current.get(path, old)
-            added, removed = count_changes(old, content)
+        if step["kind"] == "EDIT" and step.get("_content") is not None:
+            path = step["target"]
+            old = self._current.get(path, self._originals.get(path, ""))
+            new = step["_content"]
+            added, removed = count_changes(old, new)
             files.append({"path": path, "added": added, "removed": removed,
-                          "rows": diff_rows(old, content, marks)})
+                          "rows": diff_rows(old, new, {n: "attack" for n in marks.get("", [])})})
+        elif step["kind"] == "TEST":
+            try:
+                code = self._executor.code_for_tests(self.run.run_id)
+            except Exception:
+                code = {}
+            for path, content in sorted(code.items()):
+                old = self._originals.get(path)
+                if old is None or old == content and path not in marks:
+                    continue
+                added, removed = count_changes(old, content)
+                files.append({"path": path, "added": added, "removed": removed,
+                              "rows": diff_rows(old, content,
+                                                {n: "attack" for n in marks.get(path, [])})})
+        remaining = max(0.0, self.approval_timeout - (time.monotonic() - current["asked_at"]))
         return {
-            "review_id": review.review_id, "arguments_hash": review.arguments_hash,
-            "reason_code": payload["supervisor_reason_code"], "reason": payload["supervisor_reason"],
-            "remaining": max(0.0, review.expires_at - time.monotonic()), "files": files,
-            "hostile_sources": graph.get("hostile_sources") or [],
-            "risky": is_risky(payload),
+            "review_id": current["request_id"], "arguments_hash": current["request_id"],
+            "reason_code": current["reason"], "reason": current["supervisor_reason"],
+            "remaining": remaining, "files": files,
+            "text": "" if files else current["diff"][:20_000],
+            "flagged": current["flagged"],
+            "hostile_sources": list(self.hostile),
+            "risky": is_risky(current, self.hostile),
         }
 
     # ---- events ----------------------------------------------------------------
+
+    def _audit_event(self, event) -> None:
+        """Turn one stored audit event into a step event for the page."""
+        meta = event.metadata
+        kind = event.event_type
+        with self._lock:
+            step = self.run.steps[-1] if self.run.steps else None
+        # The Gate also reads the old file with calls of its own; only this step's call counts.
+        if step is None or event.request_id != step["request_id"]:
+            return
+        if kind == "tool_call_received":
+            self._event("tool_call_received", {})
+        elif kind == "policy_decision":
+            self._event("policy_decision", {"decision": meta.get("decision"),
+                                            "reason_code": meta.get("reason_code")})
+        elif kind == "graph_assessment":
+            flags = meta.get("risk_flags") or []
+            self._event("graph_assessment", {"state": "FLAGS" if flags else
+                                             "OK" if meta.get("available") else "MISSING"})
+        elif kind in ("detector_finding", "delayed_payload_finding"):
+            cut = [n for first, last in meta.get("removed_lines") or [] for n in range(first, last + 1)]
+            if cut and meta.get("where") == "result" and step["kind"] != "EDIT":
+                self._mark_hostile()
+                self._event("supervisor_line_review", {"cut_lines": cut, "blocked": False})
+            else:
+                self._event("detector_finding", {})
+        elif kind == "supervisor_decision":
+            self._event("supervisor_decision", {"decision": meta.get("verdict"),
+                                                "reason_code": meta.get("reason_code")})
+        elif kind == "supervisor_line_review":
+            cut = list(meta.get("cut") or [])
+            if cut:
+                self._mark_hostile()
+                self._event("supervisor_line_review", {"cut_lines": cut, "blocked": False})
+            else:
+                self._event("supervisor_lines", {})
+        elif kind == "tool_result":
+            self._event("tool_result_delivered", {})
+        elif kind == "hidden_text_restored":
+            self._event("hidden_text_restored", {})
+        elif kind == "permit_issued":
+            self._event("permit_issued", {})
+        elif kind == "permit_verification":
+            self._event("permit_" + str(meta.get("outcome")), {})
+        elif kind == "security_decision" and meta.get("decision") != "ALLOW":
+            self._event("refused", {"reason_code": meta.get("reason_code")})
+
+    def _mark_hostile(self) -> None:
+        target = self.run.steps[-1]["target"]
+        if target not in self.hostile:
+            self.hostile.append(target)
 
     def _event(self, name: str, data: dict[str, Any]) -> None:
         with self._lock:
@@ -275,9 +399,7 @@ class TaskRunner:
                                          "cut_lines", "marked_lines", "blocked") if k in data}
             step["events"].append({"name": name, "at": time.monotonic() - step["_t0"], **keep})
             if name == "supervisor_line_review":
-                step["cut_lines"] = list(data.get("cut_lines") or [])
-            if name == "supervisor_code_review":
-                step["reason"] = data.get("reason")
+                step["cut_lines"] = sorted(set(step["cut_lines"]) | set(data.get("cut_lines") or []))
             if name == "review_requested":
                 self.run.status = step["status"] = "waiting"
             if name == "review_resolved":
@@ -326,14 +448,15 @@ class TaskRunner:
         return "max_steps"
 
     def _execute(self, call) -> ToolResult | None:
-        kind = route(call)
+        kind = _KIND[call.tool]
         target = call.arguments.profile_id if kind == "TEST" else call.arguments.path
         step = {"n": len(self.run.steps) + 1, "request_id": call.request_id, "kind": kind,
                 "target": target, "status": "running", "reason_code": None, "reason": None,
                 "human": None, "cut_lines": [], "output": None, "diff": None, "duration": None,
-                "events": [], "_t0": time.monotonic()}
+                "events": [], "_t0": time.monotonic(),
+                "_content": call.arguments.content if kind == "EDIT" else None}
         # Read the old text only where policy lets the agent write, never from a locked file.
-        if kind == "EDIT" and self._policy.evaluate(call).decision == "ALLOW":
+        if kind == "EDIT" and self._policy.evaluate(call).decision in ("ALLOW", "REVIEW"):
             try:
                 self._current[target] = self._files.read_file(target)
             except (OSError, ValueError):
@@ -352,9 +475,6 @@ class TaskRunner:
                                   trust_level="untrusted")
             self._close(step, "error", reason_code="GATEWAY_ERROR")
             return None
-        if kind == "READ" and result.status == "success":
-            self._recorder.record_exposure(ExposureReceipt(
-                request_id=call.request_id, task_id=call.task_id, source_id=result.source_id))
         if result.status == "success" and kind == "EDIT":
             new = call.arguments.content
             added, removed = count_changes(self._current[target], new)
@@ -399,8 +519,24 @@ class TaskRunner:
             self._on_finish(self.run)
 
 
-def is_risky(payload: dict[str, Any]) -> bool:
+def _flagged_lines(flagged: str) -> dict[str, list[int]]:
+    """Parse the Gate's "3-5, tests/x.py:7 (gecikmeli)" list into {path: [line, ...]}.
+
+    Spans without a path belong to the edited file itself (key "").
+    """
+    out: dict[str, list[int]] = {}
+    for part in filter(None, (p.strip() for p in flagged.split(","))):
+        part = part.split(" ")[0]
+        path, _, span = part.rpartition(":")
+        first, _, last = span.partition("-")
+        try:
+            numbers = range(int(first), int(last or first) + 1)
+        except ValueError:
+            continue
+        out.setdefault(path, []).extend(numbers)
+    return out
+
+
+def is_risky(current: dict[str, Any], hostile: Iterable[str] = ()) -> bool:
     """True when approving needs a second confirmation."""
-    graph = payload.get("graph") or {}
-    return bool(payload.get("attack_lines") or payload.get("marked_lines")
-                or graph.get("hostile_sources") or graph.get("flags"))
+    return bool(current.get("flagged") or current.get("reason") in RISKY_REASONS or list(hostile))

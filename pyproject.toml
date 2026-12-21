@@ -34,4 +34,5 @@ dev = [
 ]
 
 [tool.setuptools.package-data]
+"secure_agent.detection.normalize" = ["data/*.json"]
 "secure_agent.audit" = ["static/*.html", "static/*.css", "static/*.js"]

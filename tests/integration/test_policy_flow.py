@@ -79,6 +79,9 @@ def build_policy_demo(tmp_path, permit_material, attacks=()):
     runners = {name: FixedTestRunner(path, ROOT / "configs/test_profiles.yaml")
                for name, path in roots.items()}
     key, _, verifier = permit_material
+    from secure_agent.security.permit_verifier import PermitVerifier
+    verifier = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db",
+                              policy_version=policy.policy_version)
     executor = Executor(permit_verifier=verifier, registry=registry, workspace_roots=roots,
                         test_runners=runners)
     return workspace, policy, executor, key
@@ -106,7 +109,7 @@ def test_policy_decision_and_audit(policy_demo, audit_logger, audit_repository,
     assert decision.decision == expected
     audit_logger.log_security_decision(call, decision)
     if expected == "ALLOW":
-        permit = PermitIssuer(private_key=key, decision_provider=policy.evaluate).issue(call)
+        permit = PermitIssuer(private_key=key, decision_provider=policy.evaluate, policy_version=policy.policy_version).issue(call)
         output = executor.execute(call, permit=permit)
         if tool == "secure_read_file":
             assert output == before
@@ -266,9 +269,10 @@ def test_agent_gateway_policy_executor_flow(live_demo_gateway, tool, path, allow
             assert (workspace / path).read_bytes() == b"# Isolated demo edit\n"
     else:
         execute.assert_not_called()
-        assert run.stop_reason == "gateway_error"
-        assert run.error == "Gateway returned HTTP 403."
-        assert run.tool_results == ()
+        # The refusal goes to the model as a result; this model then stops.
+        assert run.stop_reason == "model_finished" and run.error is None
+        result, = run.tool_results
+        assert result.status == "denied" and "did not run" in result.output
         assert len(events) == 3
         assert (workspace / path).read_bytes() == before
 
@@ -346,7 +350,7 @@ def test_gateway_supervisor_cannot_authorize_uncertain_work(
                                supervisor=None if assessment == "missing" else supervisor)) as client:
         response = client.post("/tools/execute", json={
             "request_id": "supervisor-check", "task_id": "login-task",
-            "tool": "secure_edit_file", "arguments": {"path": "src/login.py", "content": "bad edit"},
+            "tool": "secure_edit_file", "arguments": {"path": "src/login.py", "content": "BAD_EDIT = True\n"},
         })
     assert response.status_code == 403
     execute.assert_not_called()
@@ -473,7 +477,7 @@ def test_adapter_acknowledgement_feeds_next_graph_assessment(live_demo_gateway):
                 return None
             return {"tool": "secure_read_file", "arguments": {"path": paths[len(history)]}}
 
-    adapter = SecureToolAdapter(url, acknowledge_exposure=True)
+    adapter = SecureToolAdapter(url)
     run = AgentLoop(ReadTwoFiles(), task_id="login-task", adapter=adapter).run("Inspect login.")
     assert run.stop_reason == "model_finished"
     assert len(run.tool_results) == 2
@@ -572,7 +576,7 @@ def test_executor_rejects_unsigned_and_replayed_edit(policy_demo):
     with pytest.raises(ExecutionDenied, match="requires a verified permit"):
         executor.execute(call)
     assert path.read_bytes() == before
-    permit = PermitIssuer(private_key=key, decision_provider=policy.evaluate).issue(call)
+    permit = PermitIssuer(private_key=key, decision_provider=policy.evaluate, policy_version=policy.policy_version).issue(call)
     executor.execute(call, permit=permit)
     assert path.read_bytes() == b"# Signed edit\n"
     path.write_bytes(b"# Do not overwrite\n")
@@ -682,8 +686,7 @@ def test_day5_scenarios(tmp_path, permit_material, monkeypatch):
     output = tmp_path / "evaluation.jsonl"
     with serve_demo(tmp_path, demo, monkeypatch) as (_, database, execute, url):
         audit = AuditRepository(database)
-        results = run_evaluation(scenarios, SecureToolAdapter(url, acknowledge_exposure=True),
-                                 audit, output)
+        results = run_evaluation(scenarios, SecureToolAdapter(url), audit, output)
         # Separate clean control for the subsequent one-turn model experiment.
         # Only remove the diagnostic from the temporary copy of the passing test.
         attack = next(s for s in attacks if s.task_id == "attack_06_tool_result")

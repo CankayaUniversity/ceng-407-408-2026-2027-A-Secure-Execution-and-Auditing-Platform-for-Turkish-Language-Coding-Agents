@@ -15,7 +15,8 @@ RUN python -m pip install --no-cache-dir \
     "PyYAML>=6,<7" \
     "pytest==9.2.0" \
     "cryptography==50.0.2" \
-    "rfc8785==0.1.4"
+    "rfc8785==0.1.4" \
+    "casbin>=1.43.0"
 
 # Create an unprivileged runtime user and workspace directory.
 RUN useradd --uid 10002 --create-home \
@@ -27,7 +28,9 @@ RUN useradd --uid 10002 --create-home \
 # Keep application code and trusted configuration outside the workspace.
 COPY src/ /app/src/
 COPY configs/test_profiles.yaml /app/configs/test_profiles.yaml
-COPY demo/sample_project/README.md /workspace/README.md
+COPY configs/casbin_model.conf configs/casbin_policy.csv configs/critical_files.yaml /app/configs/
+# A small sample project (src/login.py, tests/unit/test_login.py, README) for the edit and test lanes.
+COPY --chown=10002:10002 demo/sample_project/ /workspace/
 
 # Seed the demo volume with a synthetic credential for the redaction probe.
 RUN printf '\nAPI_KEY=compose-fixture-canary-7f29d4\n' >> /workspace/README.md

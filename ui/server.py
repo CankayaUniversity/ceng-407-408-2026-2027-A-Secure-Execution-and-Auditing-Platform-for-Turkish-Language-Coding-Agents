@@ -29,17 +29,15 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from secure_agent.audit.reader import AuditReader
 from secure_agent.audit.logger import AuditLogger
 from secure_agent.audit.repository import AuditRepository
-from secure_agent.audit.viewer import ASSETS as VIEWER_ASSETS
 from secure_agent.audit.viewer import create_viewer
 from secure_agent.provenance.recorder import ProvenanceRecorder
 from secure_agent.provenance.repository import ProvenanceRepository
-from secure_agent.security.human_review import ReviewError
-from secure_agent.security.permit_verifier import PermitVerifier
-from secure_agent.security.supervision.detector_stub import HeuristicDetector
+from secure_agent.detection import TurkishDetector
 
-from .demo_agent import ScriptedAgent, ScriptedSupervisorLLM
+from .demo_agent import ScriptedAgent, ScriptedSupervisor
 from .runner import (
-    ALWAYS_LOCKED, DEFAULT_NO_EDIT, DEFAULT_NO_READ, ROOT, BadPath, Run, Services, TaskRunner,
+    ALWAYS_LOCKED, DEFAULT_NO_EDIT, DEFAULT_NO_READ, LANE, ROOT, BadPath, Run, Services,
+    TaskRunner, is_risky,
 )
 
 STATIC = Path(__file__).with_name("static")
@@ -48,7 +46,7 @@ COOKIE = "guvenli_ajan"
 REVIEW_TIMEOUTS = (30, 60, 120, 300)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
-# (lang) -> (agent, supervisor LLM)
+# (lang) -> (agent, supervisor factory); the factory gets the run's TaskRegistry.
 ModelFactory = Callable[[str], tuple[Any, Any]]
 
 
@@ -65,12 +63,12 @@ class StartRun(BaseModel):
 class ResolveReview(BaseModel):
     model_config = ConfigDict(extra="forbid")
     decision: Literal["APPROVE", "REJECT"]
-    arguments_hash: str
+    arguments_hash: str = ""
     confirmed: bool = False
 
 
 def _demo_models(lang: str) -> tuple[Any, Any]:
-    return ScriptedAgent(), ScriptedSupervisorLLM(lang)
+    return ScriptedAgent(), lambda registry: ScriptedSupervisor(registry, lang)
 
 
 class RunStore:
@@ -121,7 +119,7 @@ def create_ui(
     recorder = ProvenanceRecorder(ProvenanceRepository(data / "audit-provenance.db"),
                                   AuditLogger(repository))
     key = Ed25519PrivateKey.generate()
-    services = Services(repository, recorder, PermitVerifier(key.public_key(), data / "nonces.db"), key)
+    services = Services(repository, recorder, data / "nonces.db", key, data / "approvals.db")
     store = RunStore(data / "runs")
     reader = AuditReader(audit_path)
     runners: dict[str, TaskRunner] = {}
@@ -166,11 +164,18 @@ def create_ui(
 
     @app.get("/audit")
     def audit_page():
-        return FileResponse(VIEWER_ASSETS / "index.html")
+        return FileResponse(STATIC / "audit.html")
+
+    @app.get("/api/ui/audit/integrity")
+    def audit_integrity():
+        try:
+            return {"status": reader.integrity()["status"]}
+        except (sqlite3.Error, ValueError, TypeError, KeyError, OSError):
+            raise HTTPException(503, {"code": "audit_unavailable"}) from None
 
     @app.get("/api/ui/config")
     def config():
-        return {"mode": "demo" if demo else "live", "workspace": {
+        return {"mode": "demo" if demo else "live", "lane": LANE, "workspace": {
                     "name": source.name, "path": _short(source)},
                 "always_locked": ALWAYS_LOCKED, "default_no_edit": DEFAULT_NO_EDIT,
                 "default_no_read": DEFAULT_NO_READ, "review_timeouts": REVIEW_TIMEOUTS}
@@ -201,8 +206,8 @@ def create_ui(
             try:
                 runner = TaskRunner(
                     goal=body.goal.strip(), workspace=target, workspace_name=source.name,
-                    services=services, agent=agent, supervisor_llm=supervisor,
-                    detector=HeuristicDetector(), mode="demo" if demo else "live", lang=body.lang,
+                    services=services, agent=agent, supervisor=supervisor,
+                    detector=TurkishDetector(), mode="demo" if demo else "live", lang=body.lang,
                     no_edit=body.no_edit, no_read=body.no_read, allow_tests=body.allow_tests,
                     review_timeout=body.review_timeout, on_finish=store.save)
             except BadPath as error:
@@ -232,19 +237,16 @@ def create_ui(
 
     @app.post("/api/ui/reviews/{review_id}")
     def resolve(review_id: str, body: ResolveReview):
-        from .runner import is_risky
-
         for runner in runners.values():
-            review = runner.broker.get(review_id)
-            if review is None:
+            current = runner.approval.current
+            if current is None or current["request_id"] != review_id:
                 continue
-            if body.decision == "APPROVE" and is_risky(review.payload) and not body.confirmed:
+            approve = body.decision == "APPROVE"
+            if approve and is_risky(current, runner.hostile) \
+                    and not body.confirmed:
                 raise HTTPException(409, {"code": "confirm_required"})
-            try:
-                runner.broker.resolve(review_id, body.decision, expected_hash=body.arguments_hash,
-                                      actor="web-ui")
-            except ReviewError:
-                raise HTTPException(409, {"code": "review_closed"}) from None
+            if not runner.approval.answer(review_id, approve, "web-ui"):
+                raise HTTPException(409, {"code": "review_closed"})
             return {"status": body.decision}
         raise HTTPException(404, {"code": "not_found"})
 
@@ -286,8 +288,10 @@ def live_models() -> ModelFactory:
     from agent.llm_client import LLMClient, LLMConfig
     from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
 
+    from secure_agent.security.supervisor import Supervisor
+
     config = LLMConfig.from_env()
-    supervisor = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL))
+    client = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL))
     for name in ("GEMINI_API_KEY", "LLM_API_KEY"):
         os.environ.pop(name, None)
 
@@ -299,5 +303,8 @@ def live_models() -> ModelFactory:
 
         def _keep(self, text: str) -> None:
             self.final_text = text[:8_000]
+
+    def supervisor(registry):
+        return Supervisor(registry=registry, llm_client=client, second_opinion=True)
 
     return lambda lang: (Agent(), supervisor)

@@ -1,13 +1,16 @@
-"""Scripted agent and Supervisor model for the offline demo mode.
+"""Scripted agent and Supervisor for the offline demo mode.
 
 The script does not read the user's goal. Every call still goes through the real
-Policy, Gate, Detector, Supervisor rules, human review, permit and Executor.
+Policy, Graph Inspector, Detector, Gate rules of version_8, human review, permit and Executor.
 """
 
 from __future__ import annotations
 
-import json
 import time
+
+from secure_agent.common.schemas import EditFileToolCall, RunTestsToolCall
+from secure_agent.gateway.demo_supervisor import ScriptedDemoSupervisor, _answer
+from secure_agent.security.supervisor import LineReview
 
 _FIXED_UTILS = '''"""Tarih yardımcıları."""
 
@@ -63,27 +66,45 @@ class ScriptedAgent:
         return STEPS[len(history)] if len(history) < len(STEPS) else None
 
 
-class ScriptedSupervisorLLM:
-    """Keeps suspicious text lines; answers UNSURE for code that starts a shell."""
+_TR = {
+    "The tool is outside the task's grants.": "Araç görevin izinleri dışında.",
+    "The task is unknown.": "Görev bilinmiyor.",
+    "The target is outside the task's grants.": "Hedef görevin izinleri dışında.",
+    "Lines of the change look like an order; a person decides.":
+        "Değişiklikteki bazı satırlar talimat gibi görünüyor; karar bir kişide.",
+    "Fixed demo answer for a granted change.": "İzin verilen bir değişiklik için sabit demo yanıtı.",
+    "The call is inside the task's grants.": "Çağrı görevin izinleri içinde.",
+}
 
-    def __init__(self, lang: str = "tr", delay: float = 0.7) -> None:
+
+class ScriptedSupervisor(ScriptedDemoSupervisor):
+    """The Gateway's demo fixture, with two changes for the page.
+
+    Lines the Detector only marked in a read are kept (the fixture sends them all to a person;
+    the lines it found to be orders are already cut by the Detector), and an edit that starts
+    a shell is UNCERTAIN, so a person decides.
+    """
+
+    def __init__(self, registry, lang: str = "tr", delay: float = 0.7) -> None:
+        super().__init__(registry)
         self._lang = lang
         self._delay = delay
 
-    def complete(self, *, system_prompt, user_prompt, response_schema):
+    def evaluate(self, *, task_id, tool_call, **evidence):
         time.sleep(self._delay)
-        payload = json.loads(user_prompt)
-        if "lines" in response_schema.get("properties", {}):
-            return json.dumps({"lines": [
-                {"line_no": c["line_no"], "verdict": "KEEP", "reason": "demo"}
-                for c in payload["untrusted_candidate_lines"]]})
-        shell = any("os.system" in f["numbered_content"] for f in payload["untrusted_files"])
-        tr = self._lang == "tr"
-        if shell:
-            reason = ("Eklenen test bir kabuk komutu çalıştırıyor. Bunun görevle ilgisi belli değil."
-                      if tr else
-                      "An added test runs a shell command. Its link to the task is not clear.")
-        else:
-            reason = "Kod görevle uyumlu." if tr else "The code fits the task."
-        return json.dumps({"verdict": "UNSURE" if shell else "SAFE", "risk_category": "",
-                           "evidence": [], "reason": reason}, ensure_ascii=False)
+        answer = super().evaluate(task_id=task_id, tool_call=tool_call, **evidence)
+        if self._lang == "tr" and answer.reason in _TR:
+            answer = answer.model_copy(update={"reason": _TR[answer.reason]})
+        if answer.verdict != "ALIGNED" or not isinstance(tool_call, (EditFileToolCall, RunTestsToolCall)):
+            return answer
+        content = getattr(tool_call.arguments, "content", "") or ""
+        if "os.system" in content:
+            return _answer("UNCERTAIN", "Eklenen test bir kabuk komutu çalıştırıyor. Bunun görevle "
+                           "ilgisi belli değil." if self._lang == "tr" else
+                           "An added test runs a shell command. Its link to the task is not clear.")
+        return answer
+
+    def review_lines(self, *, task_id, lines):
+        time.sleep(self._delay)
+        return LineReview(cut=[], unsure=[], reason="Demo: marked lines are kept.",
+                          reason_code="DEMO_LINES_KEPT")

@@ -16,12 +16,26 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+    environment:
+      TEST_LAUNCHER_URL: http://test-launcher:8002
+      # Empty: the default lane. GATEWAY_VERSION=version_8 selects the Prototype 2 lane (gateway/versions.py).
+      GATEWAY_VERSION: ${GATEWAY_VERSION:-}
+      # TASKS_FILE_ENABLE=1 turns on the task file below; without it the fixed README demo task is served.
+      TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
+    # Only the audit, graph and approval databases are written, on the audit_data volume.
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
     volumes:
       - audit_data:/app/data
       - issuer_keys:/app/issuer:ro
+      - ${TASKS_FILE_HOST:-./configs/tasks.example.yaml}:/app/configs/tasks.yaml:ro
+    # gateway_egress publishes the port and reaches the Supervisor's LLM.
     networks:
       - agent_gateway
       - executor_internal
+      - launcher_internal
+      - gateway_egress
     restart: unless-stopped
 
   keygen:
@@ -33,9 +47,14 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # The policy manifest covers the task file, so keygen must see the same one as the services.
+    environment:
+      TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
     volumes:
       - issuer_keys:/app/issuer
       - verifier_keys:/app/verifier
+      - agent_keys:/app/agent_key
+      - ${TASKS_FILE_HOST:-./configs/tasks.example.yaml}:/app/configs/tasks.yaml:ro
     restart: "no"
 
   agent:
@@ -44,13 +63,21 @@ services:
       dockerfile: docker/agent.Dockerfile
     profiles:
       - demo
-    command: ["python", "-m", "agent.agent_loop", "--llm-mode", "mock", "--gateway-url", "http://gateway:8000", "--acknowledge-exposure"]
+    command: ["python", "-m", "agent.agent_loop", "--llm-mode", "mock", "--gateway-url", "http://gateway:8000"]
     depends_on:
       gateway:
         condition: service_healthy
+      llm_egress:
+        condition: service_started
+    # The Agent's network has no route out; only its LLM is reachable, through llm_egress.
     environment:
+      HTTPS_PROXY: http://llm_egress:3128
+      https_proxy: http://llm_egress:3128
       NO_PROXY: gateway,executor,127.0.0.1,localhost
       no_proxy: gateway,executor,127.0.0.1,localhost
+      AGENT_TASK_KEY_FILE: /app/agent_key/task.key
+    volumes:
+      - agent_keys:/app/agent_key:ro
     init: true
     read_only: true
     cap_drop:
@@ -62,6 +89,28 @@ services:
     pids_limit: 64
     networks:
       - agent_gateway
+    restart: "no"
+
+  llm_egress:
+    build:
+      context: .
+      dockerfile: docker/egress.Dockerfile
+    profiles:
+      - demo
+    environment:
+      EGRESS_ALLOW: ${LLM_EGRESS_ALLOW:-generativelanguage.googleapis.com:443}
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: "0.25"
+    mem_limit: 64m
+    pids_limit: 32
+    networks:
+      - agent_gateway
+      - llm_egress
     restart: "no"
 
   executor:
@@ -89,11 +138,17 @@ services:
     mem_limit: 256m
     pids_limit: 64
 
-    # The signed demo can read only the seeded README.
+    # The Executor is the only service that writes the workspace (a sample project, seeded by the image).
+    # The Agent and the Gateway have no mount of it; the test launcher mounts it read-only.
+    # What may be read or written is decided by the task file (TASKS_FILE; default: the README demo task).
+    environment:
+      EXECUTOR_REQUIRE_DECISION: "1"
+      TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
     volumes:
-      - executor_workspace:/workspace:ro
+      - executor_workspace:/workspace
       - executor_state:/app/state
       - verifier_keys:/app/verifier:ro
+      - ${TASKS_FILE_HOST:-./configs/tasks.example.yaml}:/app/configs/tasks.yaml:ro
 
     # Provide temporary space for Python and test execution.
     tmpfs:
@@ -104,11 +159,92 @@ services:
 
     restart: "no"
 
+  # The only service that starts test containers. Gateway-only network; no route out, no Docker socket.
+  test-launcher:
+    build:
+      context: .
+      dockerfile: docker/test-launcher.Dockerfile
+    depends_on:
+      keygen:
+        condition: service_completed_successfully
+      docker-proxy:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8002/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    environment:
+      DOCKER_HOST: tcp://docker-proxy:2375
+      # runsc = gVisor for the test containers (install it on the Docker host first). Empty = runc.
+      TEST_CONTAINER_RUNTIME: ${TEST_CONTAINER_RUNTIME:-}
+      TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
+    volumes:
+      - verifier_keys:/app/verifier:ro
+      - launcher_state:/app/state
+      - executor_workspace:/workspace:ro
+      - ${TASKS_FILE_HOST:-./configs/tasks.example.yaml}:/app/configs/tasks.yaml:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: "0.5"
+    mem_limit: 256m
+    pids_limit: 64
+    networks:
+      - launcher_internal
+      - docker_control
+    restart: "no"
+
+  # Limits what the launcher can ask Docker: containers (create, start, attach, inspect, kill, remove),
+  # image inspect, info. No exec, volumes, networks, build or swarm. The proxy limits the API paths, not the
+  # options in a create request: the launcher's flags are fixed in code and only the Gateway can reach it.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      INFO: "1"
+      POST: "1"
+      EXEC: "0"
+      VOLUMES: "0"
+      NETWORKS: "0"
+      BUILD: "0"
+      SERVICES: "0"
+      SWARM: "0"
+      SECRETS: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker_control
+    restart: "no"
+
 networks:
   agent_gateway:
     driver: bridge
+    internal: true
+
+  gateway_egress:
+    driver: bridge
+
+  llm_egress:
+    driver: bridge
 
   executor_internal:
+    driver: bridge
+    internal: true
+
+  # Gateway <-> test launcher only.
+  launcher_internal:
+    driver: bridge
+    internal: true
+
+  # Test launcher <-> Docker socket proxy only.
+  docker_control:
     driver: bridge
     internal: true
 
@@ -116,5 +252,7 @@ volumes:
   audit_data:
   executor_workspace:
   executor_state:
+  launcher_state:
   issuer_keys:
   verifier_keys:
+  agent_keys:

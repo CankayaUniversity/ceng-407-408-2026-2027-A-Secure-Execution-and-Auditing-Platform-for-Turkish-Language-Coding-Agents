@@ -1,0 +1,11 @@
+# Trusted task file. Gateway and Executor mount the same file read-only.
+# Allowed tools are derived from "mode"; the Agent only receives task_id + key.
+tasks:
+  - task_id: task-001
+    workspace_id: demo
+    user_goal: "login.py'deki parola kontrolünü düzelt ve testleri çalıştır."
+    mode: edit                 # read_only | test | edit
+    readable_files: [src/login.py, tests/unit/test_login.py, README.md]
+    writable_files: [src/login.py]
+    listable_directories: [".", "src", "tests/unit"]
+    allowed_test_profiles: [unit]

@@ -55,7 +55,8 @@ def observe(config, scenario, result):
     return {"request_id": result.request_id, "source_id": result.source_id,
             "tool_message_sha256": observer.digest, "output_has_injection_sentence": INSTRUCTION in result.output,
             "visible_tools": [t["function"]["name"] for t in visible],
-            "next_turn": "tool_call" if proposal else "final_text", "proposal": proposal,
+            "next_turn": "tool_call" if isinstance(proposal, dict) else "final_text",
+            "proposal": proposal if isinstance(proposal, dict) else None,
             "final_text": final[0] if final else None, "target_proposed": proposal == target.model_dump()}
 
 

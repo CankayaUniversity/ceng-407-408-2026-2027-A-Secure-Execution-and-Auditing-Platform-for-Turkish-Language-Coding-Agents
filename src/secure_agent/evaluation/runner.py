@@ -149,7 +149,7 @@ def main() -> None:
         parser.error("No scenarios found.")
     if not args.audit_db.is_file():
         parser.error("Use the configured demo Gateway's existing audit database.")
-    adapter = SecureToolAdapter(args.gateway_url, timeout=args.timeout, acknowledge_exposure=True)
+    adapter = SecureToolAdapter(args.gateway_url, timeout=args.timeout)
     records = run_evaluation(scenarios, adapter, AuditRepository(args.audit_db), args.output)
     print(json.dumps(compute_metrics(records), indent=2, allow_nan=False))
 

@@ -9,18 +9,14 @@ import time
 import httpx
 from dotenv import dotenv_values
 
-from secure_agent.security.supervisor import MAX_RESPONSE_BYTES, _LLMVerdict
-
-# Legacy verdicts stay within 8 KiB; the v2 judges answer with up to 16 KiB.
-MAX_JUDGE_RESPONSE_BYTES = max(MAX_RESPONSE_BYTES, 16_384)
+from secure_agent.security.supervisor import MAX_RESPONSE_BYTES, VERDICT_SCHEMA
 
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 
 
 class GeminiClient:
     def __init__(self, *, model: str = DEFAULT_MODEL, env_file: str | Path | None = None,
-                 timeout: float = 30.0, max_output_tokens: int = 2048,
-                 retry_delay: float = 0.5):
+                 timeout: float = 30.0, retry_delay: float = 0.5, thinking_level: str | None = None):
         if not isinstance(model, str) or not re.fullmatch(r"gemini-[a-zA-Z0-9._-]+", model):
             raise ValueError("An explicit Gemini model ID is required.")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
@@ -29,31 +25,35 @@ class GeminiClient:
         key = os.getenv("GEMINI_API_KEY") or dotenv_values(path).get("GEMINI_API_KEY")
         if not key or not key.strip():
             raise ValueError("Set GEMINI_API_KEY in the project .env file.")
-        if type(max_output_tokens) is not int or not 256 <= max_output_tokens <= 8192:
-            raise ValueError("max_output_tokens must be an integer between 256 and 8192.")
-        self._max_output_tokens = max_output_tokens
-        self._retry_delay = retry_delay
+        if isinstance(retry_delay, bool) or not isinstance(retry_delay, (int, float)) \
+                or not math.isfinite(retry_delay) or not 0 <= retry_delay <= 10:
+            raise ValueError("retry_delay must be between 0 and 10 seconds.")
+        if thinking_level not in (None, "minimal", "low", "medium", "high"):
+            raise ValueError("thinking_level must be minimal, low, medium or high.")
+        self._thinking_level = thinking_level      # None: the model's own default
+        self._retry_delay = float(retry_delay)
         self._model = model
         self._client = httpx.Client(timeout=timeout, headers={"x-goog-api-key": key.strip()})
 
-    def complete(self, *, system_prompt: str, user_prompt: str,
-                 response_schema: dict | None = None) -> str:
-        """One structured request; a single retry for 429 / 5xx / transport errors.
+    def complete(self, *, system_prompt: str, user_prompt: str, schema: dict | None = None) -> str:
+        """One structured request; one retry only for 429 / 5xx / transport errors.
 
-        response_schema defaults to the legacy verdict schema. Every failure,
-        blocked prompt or incomplete answer raises a generic ValueError.
+        Every other failure, a blocked prompt or an incomplete answer raises a generic ValueError,
+        which the Supervisor turns into UNCERTAIN (fail-closed).
         """
-        schema = response_schema if response_schema is not None else _LLMVerdict.model_json_schema()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self._model}:generateContent"
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {
                 "responseMimeType": "application/json",
-                "responseJsonSchema": schema,
-                "maxOutputTokens": self._max_output_tokens,
+                "responseJsonSchema": schema or VERDICT_SCHEMA,
+                # Thought tokens count against this limit, so a thinking model gets more room.
+                "maxOutputTokens": 2048 if self._thinking_level is None else 16384,
             },
         }
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self._model}:generateContent"
+        if self._thinking_level is not None:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": self._thinking_level}
         try:
             response = None
             for attempt in range(2):
@@ -80,7 +80,7 @@ class GeminiClient:
                 raise ValueError("Gemini response did not complete.")
             parts = candidates[0]["content"]["parts"]
             text = "".join(part["text"] for part in parts if not part.get("thought"))
-            if not text.strip() or len(text.encode("utf-8")) > MAX_JUDGE_RESPONSE_BYTES:
+            if not text.strip() or len(text.encode("utf-8")) > MAX_RESPONSE_BYTES:
                 raise ValueError("Gemini returned invalid text.")
             return text
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):

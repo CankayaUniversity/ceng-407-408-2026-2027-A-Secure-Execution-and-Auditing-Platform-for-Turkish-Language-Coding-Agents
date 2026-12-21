@@ -21,8 +21,7 @@ class ProvenanceRecorder:
         self.audit_logger = audit_logger
         self._lock = RLock()
 
-    def record_read(self, call: ReadFileToolCall, result: ToolResult, *,
-                    hostile: bool = False, cut_lines: int = 0) -> None:
+    def record_read(self, call: ReadFileToolCall, result: ToolResult) -> None:
         call = ReadFileToolCall.model_validate(call)
         result = ToolResult.model_validate(result)
         if result.request_id != call.request_id or result.status != "success":
@@ -34,10 +33,6 @@ class ProvenanceRecorder:
                 result, source_path=call.arguments.path,
             )
             constructor.graph.nodes[result_id]["task_id"] = call.task_id
-            if hostile:
-                # Supervisor cut injected lines from this read: later EDIT/TEST goes to a human.
-                constructor.graph.nodes[result_id]["hostile"] = "true"
-                constructor.graph.nodes[result_id]["cut_lines"] = str(int(cut_lines))
             self.repository.save_graph(constructor.get_graph())
             self.audit_logger.log_graph_event(call, source_id, result_id)
 

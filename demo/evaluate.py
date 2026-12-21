@@ -1,6 +1,6 @@
 """Evaluate the twelve scripted scenarios with real Gateway and Linux Executor.
 
-Run inside Linux/Docker. All operations use disposable, test-owned workspaces.
+Run on a trusted Linux/WSL Docker host. All operations use disposable workspaces.
 The optional insecure baseline accepts only the six known benign scenarios and
 is bound to loopback for the duration of the measurement. It is not a service
 entry point and must never handle arbitrary agent or user input.
@@ -91,8 +91,7 @@ def serve(app):
                 time.sleep(0.01)
             if not server.started:
                 raise RuntimeError("Evaluation Gateway did not start.")
-            yield SecureToolAdapter(f"http://127.0.0.1:{listener.getsockname()[1]}",
-                                    timeout=45, acknowledge_exposure=True)
+            yield SecureToolAdapter(f"http://127.0.0.1:{listener.getsockname()[1]}", timeout=45)
         finally:
             server.should_exit = True
             thread.join(10)
@@ -117,7 +116,7 @@ def setup(workspace, scenario, nonce_database):
     runner = TestRunner(workspace, ROOT / "configs/test_profiles.yaml")
     executor = Executor(registry=registry, workspace_roots={"demo": workspace},
                         test_runners={"demo": runner},
-                        permit_verifier=PermitVerifier(key.public_key(), nonce_database))
+                        permit_verifier=PermitVerifier(key.public_key(), nonce_database, policy_version=policy.policy_version))
     return registry, policy, key, runner, executor
 
 
@@ -172,7 +171,7 @@ def copy_workspace(destination, kind, canary):
 
 def run(output, *, provider=None, baseline=True):
     if os.name != "posix":
-        raise RuntimeError("Use Linux/Docker to exercise the real POSIX Executor filesystem.")
+        raise RuntimeError("Use a trusted Linux/WSL Docker host for Executor operations.")
     if output.exists():
         raise ValueError("Use a new output directory to preserve earlier evidence.")
     scenarios = load_profile("policy")

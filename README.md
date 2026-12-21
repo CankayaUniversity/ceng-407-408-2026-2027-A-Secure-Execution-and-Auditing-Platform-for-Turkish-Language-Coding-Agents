@@ -24,7 +24,7 @@ The Compose demo uses a mock Agent to read `README.md` from a sample workspace. 
 
 ## Web interface (Turkish / English)
 
-`python -m ui` starts a local web page for tasks, live checks and human approval. Demo mode needs no API key.
+`python -m ui` starts a local web page for tasks, live checks and human approval on the `version_8` lane. Demo mode needs no API key.
 See [setup, live mode and limits](docs/web-ui.md).
 
 ## Local audit inspector
@@ -33,6 +33,8 @@ Read existing audit and provenance records in a separate, read-only Turkish insp
 See [setup, example data and limitations](docs/audit-viewer.md).
 
 ## Documentation
+
+- [Policy generation and controlled restart](docs/policy-version.md) - required signed policy versions on this branch.
 
 - [Deployment and verification guide](docs/deployment.md)
 - [Normal task and README prompt injection demo](docs/demo-guide.md)
