@@ -29,6 +29,10 @@ docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .
 
 Without them the test step ends with "Execution failed." and nothing runs.
 
+## FAQ and glossary
+
+**SSS ve sözlük / FAQ and glossary** in the sidebar opens a searchable list of the platform's terms (Gateway, Policy, Graph Inspector, Detector, Masking, Supervisor, Permit Issuer, permit, Executor, test sandbox, human approval, audit log, prompt injection) and common questions, in Turkish and English. Where these terms appear on the page they are underlined with dots: hover for a short note, click to open the entry. The texts live in `ui/static/faq.js`; nothing is sent to a model.
+
 ## How it connects
 
 - `ui/runner.py` builds, for each task, a `TaskRegistry`, a `PolicyEngine`, an `Executor` and a `VersionedGateway("version_8")`, and sends each call to the Gateway function `execute_tool`. There is no second way to the Executor.

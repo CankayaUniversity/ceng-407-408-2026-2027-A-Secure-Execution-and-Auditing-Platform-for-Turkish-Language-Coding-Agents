@@ -6,7 +6,7 @@ const ICONS = {
   folder: "M3 6h6l2 2h10v11H3z", gear: "M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
   chevron: "M6 9l6 6 6-6", plus: "M12 5v14M5 12h14", menu: "M4 7h16M4 12h16M4 17h16", check: "M5 13l4 4L19 7", x: "M6 6l12 12M18 6L6 18",
   dash: "M6 12h12", person: "M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c0-5 4-7 8-7s8 2 8 7z", clock: "M12 5a8 8 0 100 16 8 8 0 000-16zM12 9v4l2 2M10 2h4",
-  warn: "M12 4L2 20h20zM12 10v4M12 17v.5", shield: "M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM8.5 12l2.5 2.5L16 9.5", lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3",
+  warn: "M12 4L2 20h20zM12 10v4M12 17v.5", help: "M12 3a9 9 0 100 18 9 9 0 000-18zM9.5 9.5a2.5 2.5 0 015 0c0 2-2.5 2-2.5 4M12 17v.5", search: "M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L20 20", shield: "M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM8.5 12l2.5 2.5L16 9.5", lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3",
   eye: "M3 3l18 18M10 6a10 10 0 0111 6 14 14 0 01-3 4M6 8a14 14 0 00-3 4c2 4 5 6 9 6l3-.5", terminal: "M5 7l4 4-4 4M12 17h7", globe: "M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18",
 };
 function icon(name) {
@@ -38,6 +38,27 @@ const prefs = {
 const save = () => { try { localStorage.setItem("guvenli-ajan", JSON.stringify(prefs)); } catch { /* private mode */ } };
 const t = (key, values = {}) => (I18N[prefs.lang][key] ?? key).replace(/\{(\w+)\}/g, (_, k) => values[k]);
 const reason = (code) => (I18N[prefs.lang]["c_" + code] ? t("c_" + code) : code);
+
+/* ---- glossary: tooltips on known terms ---- */
+const TERMS = FAQ.flatMap((entry) => entry.words.map((word) => [word, entry])).sort((a, b) => b[0].length - a[0].length);
+const escape = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TERM_RE = new RegExp(`(?<![\\p{L}_])(${TERMS.map(([w]) => escape(w)).join("|")})(?![\\p{L}_])`, "gu");
+// Split a text into plain parts and term buttons; the button shows a short note and opens the FAQ.
+function gloss(text) {
+  if (typeof text !== "string" || !TERMS.length) return [text];
+  const parts = [];
+  let last = 0;
+  for (const match of text.matchAll(TERM_RE)) {
+    const entry = TERMS.find(([w]) => w === match[1])[1];
+    parts.push(text.slice(last, match.index),
+      // A span, not a button: a button is an inline block and lets the line break before a comma.
+      h("span", {role: "button", tabindex: 0, class: "term", title: entry[prefs.lang].short, "aria-label": `${match[1]}: ${entry[prefs.lang].short}`,
+        onclick: () => openFaq(entry.id), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openFaq(entry.id); } }}, match[1]));
+    last = match.index + match[1].length;
+  }
+  parts.push(text.slice(last));
+  return parts.filter((part) => part !== "");
+}
 
 let config = null, runs = [], current = null, run = null, received = 0;
 let limits = {no_edit: [], no_read: [], allow_tests: true};
@@ -120,7 +141,7 @@ function trail(step) {
     else if (e.name === "supervisor_lines") text = t("e_sup_lines");
     else if (e.name === "hidden_text_restored") text = t("e_restored");
     else if (e.name === "refused") { text = t("e_refused"); look = bad; }
-    if (text) items.push(h("li", {}, h("span", {class: look[1]}, icon(look[0])), h("span", {}, text), h("time", {}, t("seconds", {n: decimal(e.at)}))));
+    if (text) items.push(h("li", {}, h("span", {class: look[1]}, icon(look[0])), h("span", {}, gloss(text)), h("time", {}, t("seconds", {n: decimal(e.at)}))));
   }
   return h("ol", {class: "trail"}, items);
 }
@@ -142,7 +163,7 @@ function stepRow(s) {
   const target = s.kind === "TEST" ? t("t_profile", {p: s.target}) : s.target;
   const more = open && h("div", {class: "more"},
     prefs.details ? trail(s) : !busy && h("p", {class: "muted"}, t("noDetails")),
-    s.reason_code && h("p", {}, h("b", {}, t("reasonLabel") + ": "), reason(s.reason_code), s.reason_code === "SUPERVISOR_CODE_UNSAFE" && s.reason ? " " + s.reason : ""),
+    s.reason_code && h("p", {}, h("b", {}, t("reasonLabel") + ": "), gloss(reason(s.reason_code)), s.reason_code === "SUPERVISOR_CODE_UNSAFE" && s.reason ? " " + s.reason : ""),
     s.cut_lines.length > 0 && h("p", {class: "c-amber"}, t("cutLines", {n: s.cut_lines.join(", ")})),
     s.diff && codeBox(s.diff),
     s.output && s.kind !== "EDIT" && h("div", {class: "box diff"}, h("header", {}, t(s.kind === "TEST" ? "testOutput" : "agentSaw")), h("pre", {tabindex: 0}, s.output)));
@@ -192,7 +213,7 @@ function reviewCard(review) {
   return h("section", {class: "review", "aria-labelledby": "review-title"},
     h("header", {}, icon("person"), h("span", {id: "review-title"}, t("decisionNeeded", {n: step.n})), h("span", {class: "push"}, icon("clock")), h("span", {id: "countdown", class: "timer"})),
     h("div", {class: "body"},
-      h("div", {class: "box reason"}, h("b", {}, t("supervisorReason") + ": "), reason(review.reason_code),
+      h("div", {class: "box reason"}, h("b", {}, gloss(t("supervisorReason") + ": ")), gloss(reason(review.reason_code)),
         DEPENDS_ON_MODEL.includes(review.reason_code) && review.reason && h("div", {}, h("b", {}, t("supervisorNote") + ": "), review.reason)),
       test && h("p", {}, t(review.files.length ? "codeToRun" : "noEditedFiles")),
       review.files.map(codeBox),
@@ -233,6 +254,34 @@ function openChanges() {
   openDialog(true, h("h3", {}, t("changes")), run.changes.length ? run.changes.map(codeBox) : h("p", {}, t("noChanges")), closeButton());
 }
 
+/* ---- FAQ and glossary ---- */
+// Compare without case and Turkish letters, so "izin" finds "İzin" and "sifre" finds "şifre".
+const fold = (text) => text.toLocaleLowerCase(prefs.lang).replace(/ı/g, "i").normalize("NFD").replace(/\p{M}/gu, "");
+function openFaq(focus = null) {
+  const search = h("input", {type: "search", id: "faq-search", placeholder: t("faqSearch"), "aria-label": t("faqSearch"), autocomplete: "off"});
+  const list = h("div", {class: "faq-list"});
+  const show = () => {
+    const words = fold(search.value).split(/\s+/).filter(Boolean);
+    const hit = (entry) => { const text = fold([entry.id, ...entry.words, ...Object.values(entry[prefs.lang])].join(" ")); return words.every((w) => text.includes(w)); };
+    const group = (cat, title) => {
+      const entries = FAQ.filter((entry) => entry.cat === cat && hit(entry));
+      return entries.length > 0 && h("section", {}, h("h4", {}, title), entries.map((entry) => {
+        const text = entry[prefs.lang];
+        return h("details", {class: "box", id: "faq-" + entry.id, open: entry.id === focus || words.length > 0},
+          h("summary", {}, h("span", {}, text.title), h("span", {class: "push"}, icon("chevron"))),
+          h("div", {}, text.short && h("p", {class: "lead"}, text.short), h("p", {}, text.body)));
+      }));
+    };
+    const groups = [group("term", t("faqTerms")), group("faq", t("faqQuestions"))].filter(Boolean);
+    list.replaceChildren(...(groups.length ? groups : [h("p", {class: "muted"}, t("faqEmpty"))]));
+  };
+  search.addEventListener("input", () => { focus = null; show(); });
+  show();
+  openDialog(true, h("h3", {}, t("faq")), h("p", {class: "muted"}, t("faqHint")),
+    h("div", {class: "faq-search"}, icon("search"), search), list, closeButton());
+  if (focus) $("faq-" + focus)?.scrollIntoView({block: "start"}); else search.focus();
+}
+
 /* ---- main panel ---- */
 const STATE_COLOR = {running: "c-blue", waiting: "c-brown", completed: "c-green", partial: "c-amber", failed: "c-red", stopped: "c-amber"};
 function summary() {
@@ -253,7 +302,7 @@ function render() {
   const ticked = $("confirm-check")?.checked;
   $("title").textContent = run ? run.goal : t("newChat").replace("+ ", "");
   $("title-ws").textContent = config?.workspace.name || "";
-  const demoNote = config?.mode === "demo" && h("p", {class: "note"}, icon("warn"), h("span", {}, t("demoNote")));
+  const demoNote = config?.mode === "demo" && h("p", {class: "note"}, icon("warn"), h("span", {}, gloss(t("demoNote"))));
   if (!run) {
     panel.replaceChildren(h("div", {class: "empty"}, icon("shield"), h("h3", {}, t("emptyTitle")), h("p", {}, t("emptyText")), demoNote));
   } else {
@@ -317,7 +366,7 @@ function renderPrefs() {
     pathList("no_edit", "lock", t("noEdit")), pathList("no_read", "eye", t("noRead"), t("noReadHint")),
     prefSection("commands", "terminal", t("commands"), limits.allow_tests ? "1" : "0",
       h("label", {class: "check"}, h("input", {type: "checkbox", id: "allow-tests", checked: limits.allow_tests, onchange: (e) => { limits.allow_tests = e.target.checked; renderPrefs(); $("allow-tests").focus(); }}), t("allowTests")), h("small", {}, t("commandsHint"))),
-    prefSection("network", "globe", t("network"), t("networkBadge"), h("p", {class: "note"}, icon("warn"), h("span", {}, t("networkText")))));
+    prefSection("network", "globe", t("network"), t("networkBadge"), h("p", {class: "note"}, icon("warn"), h("span", {}, gloss(t("networkText"))))));
 }
 function popup(button, box, open) {
   $(box).hidden = !open;
@@ -398,6 +447,7 @@ $("goal").addEventListener("input", (e) => { e.target.style.height = "auto"; e.t
 $("goal").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("composer").requestSubmit(); } });
 $("new-chat").addEventListener("click", () => { select(null); $("goal").focus(); });
 $("settings-btn").addEventListener("click", () => popup("settings-btn", "settings", $("settings").hidden));
+$("faq-btn").addEventListener("click", () => openFaq());
 $("prefs-btn").addEventListener("click", () => popup("prefs-btn", "prefs", $("prefs").hidden));
 $("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", String($("sidebar").classList.toggle("open"))));
 $("timeout").addEventListener("change", (e) => { prefs.timeout = Number(e.target.value); save(); });

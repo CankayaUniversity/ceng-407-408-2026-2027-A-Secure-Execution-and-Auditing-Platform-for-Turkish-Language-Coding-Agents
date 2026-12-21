@@ -2,6 +2,7 @@
 // Every key must exist in both languages; tests/unit/test_ui_i18n.py checks this.
 const I18N = {
   "tr": {
+    "faq": "SSS ve sözlük", "faqSearch": "Ara: permit, Supervisor, 403…", "faqTerms": "Terimler", "faqQuestions": "Sık sorulan sorular", "faqEmpty": "Sonuç yok. Başka bir kelime deneyin.", "faqHint": "Sayfada altı noktalı bir terimin üzerine gelince kısa açıklaması görünür, tıklayınca burada açılır.",
     "appName": "Güvenli Ajan", "tagline": "Türkçe kodlama ajanı paneli",
     "workspace": "Çalışma alanı", "chats": "Sohbetler", "newChat": "+ Yeni sohbet", "noChats": "Henüz sohbet yok",
     "menu": "Menü", "settings": "Ayarlar", "settingsHint": "Arayüz ve onay tercihleri",
@@ -59,6 +60,7 @@ const I18N = {
     "c_HUMAN_APPROVED": "Siz onayladınız.", "c_HUMAN_REJECTED": "Siz reddettiniz.", "c_HUMAN_REVIEW_TIMEOUT": "Onay süresi doldu.", "c_HUMAN_REVIEW_UNAVAILABLE": "İnsan onayı alınamadı.", "c_GATEWAY_ERROR": "Gateway isteği işleyemedi."
   },
   "en": {
+    "faq": "FAQ and glossary", "faqSearch": "Search: permit, Supervisor, 403…", "faqTerms": "Terms", "faqQuestions": "Frequently asked questions", "faqEmpty": "No results. Try another word.", "faqHint": "Hover over a dotted term on the page to see a short note; click it to open it here.",
     "appName": "Secure Agent", "tagline": "Turkish coding agent panel",
     "workspace": "Workspace", "chats": "Chats", "newChat": "+ New chat", "noChats": "No chats yet",
     "menu": "Menu", "settings": "Settings", "settingsHint": "Interface and approval preferences",
