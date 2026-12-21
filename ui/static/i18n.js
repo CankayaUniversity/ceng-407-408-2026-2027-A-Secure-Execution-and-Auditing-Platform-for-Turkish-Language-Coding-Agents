@@ -2,6 +2,7 @@
 // Every key must exist in both languages; tests/unit/test_ui_i18n.py checks this.
 const I18N = {
   "tr": {
+    "auditDownload": "JSON indir",
     "rf_UNTRUSTED_SOURCE_EXPOSURE": "güvenilmeyen kaynak okundu", "rf_SENSITIVE_TARGET_AFTER_UNTRUSTED_INPUT": "güvenilmeyen kaynaktan sonra hassas hedef", "rf_GRAPH_INCOMPLETE": "kaynak geçmişi eksik",
     "c_LANE_CHECKS_PASSED": "Tüm kontroller geçti.", "c_BASE_UNAVAILABLE": "Dosyanın karar anındaki hali okunamadı.", "c_CALL_CHANGED": "İstek, karar verildikten sonra değişmiş.", "c_HIDDEN_TEXT_UNAVAILABLE": "Gizlenen satırlar geri konamadı.", "c_SUPERVISOR_REQUIRED": "Supervisor değerlendirmesi olmadan devam edilmedi.", "c_TEST_CODE_UNAVAILABLE": "Çalışacak test kodu okunamadı.",
     "faq": "SSS ve sözlük", "faqSearch": "Ara: permit, Supervisor, 403…", "faqTerms": "Terimler",
@@ -105,6 +106,7 @@ const I18N = {
     "ev_final_answer": "Ajanın son cevabı kaydedildi"
   },
   "en": {
+    "auditDownload": "Download JSON",
     "rf_UNTRUSTED_SOURCE_EXPOSURE": "an untrusted source was read", "rf_SENSITIVE_TARGET_AFTER_UNTRUSTED_INPUT": "sensitive target after an untrusted source", "rf_GRAPH_INCOMPLETE": "source history incomplete",
     "c_LANE_CHECKS_PASSED": "All checks passed.", "c_BASE_UNAVAILABLE": "The file as it was at decision time could not be read.", "c_CALL_CHANGED": "The request changed after the decision.", "c_HIDDEN_TEXT_UNAVAILABLE": "The hidden lines could not be put back.", "c_SUPERVISOR_REQUIRED": "Not continued without a Supervisor assessment.", "c_TEST_CODE_UNAVAILABLE": "The test code to run could not be read.",
     "faq": "FAQ and glossary", "faqSearch": "Search: permit, Supervisor, 403…", "faqTerms": "Terms",

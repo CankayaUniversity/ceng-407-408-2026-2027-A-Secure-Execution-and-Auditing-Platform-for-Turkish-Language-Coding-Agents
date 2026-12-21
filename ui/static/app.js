@@ -172,16 +172,9 @@ function beep() {
   } catch { /* sound is optional */ }
 }
 
-async function openAudit() {
-  try {
-    const data = await api(`runs/${run.run_id}/audit`);
-    openDialog(true, h("h3", {}, t("auditTitle")),
-      h("p", {class: data.integrity === "verified" ? "c-green" : "c-red"}, t(data.integrity === "verified" ? "i_ok" : "i_bad")),
-      h("div", {class: "audit"}, data.requests.map((r) => h("section", {class: "box"},
-        h("header", {}, h("b", {}, `${r.n}. ${t("t_" + r.kind)}`), h("small", {}, r.target)),
-        eventList(r.events)))),
-      h("a", {class: "link", href: "/audit", target: "_blank", rel: "noopener"}, t("auditFull")), closeButton());
-  } catch (error) { showError(error); }
+// The audit log has its own page in the panel's design; it opens filtered to this task.
+function openAudit() {
+  window.open("/audit?" + new URLSearchParams({task: run.run_id}), "_blank", "noopener");
 }
 function openChanges() {
   openDialog(true, h("h3", {}, t("changes")), run.changes.length ? run.changes.map(codeBox) : h("p", {}, t("noChanges")), closeButton());

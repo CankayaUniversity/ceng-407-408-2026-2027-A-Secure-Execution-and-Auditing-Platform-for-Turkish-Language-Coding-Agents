@@ -154,5 +154,5 @@ dialog::backdrop{background:#0007}dialog>div{display:grid;gap:14px}
 .audit-block.raw summary{cursor:pointer;color:var(--muted)}.audit-block.raw small{overflow-wrap:anywhere}
 .trail li small{display:block;color:var(--muted);font-size:13.5px}
 .graph{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:15px}.graph li{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.audit section.box{padding:12px 14px;display:grid;gap:8px}.audit section header{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
 @media(max-width:900px){.topbar #integrity{display:none}}
+.head-actions{display:flex;gap:10px;align-items:center}.head-actions .ghost{display:inline-flex;gap:6px;align-items:center;padding:4px 10px}.head-actions svg{width:16px;height:16px}

@@ -60,7 +60,9 @@ function renderDetail() {
   const intact = data.integrity.status === "verified" && !data.integrity.request_affected;
   const graph = data.graph || {status: "unavailable", nodes: [], edges: []};
   panel.replaceChildren(...[
-    h("div", {class: "head"}, h("h2", {}, t("auditRequest")), h("span", {class: "state " + look[1]}, decisionWord(s.decision))),
+    h("div", {class: "head"}, h("h2", {}, t("auditRequest")),
+      h("div", {class: "head-actions"}, h("span", {class: "state " + look[1]}, decisionWord(s.decision)),
+        h("button", {class: "ghost", type: "button", onclick: download}, icon("download"), t("auditDownload")))),
     h("p", {class: "goal"}, `${toolLabel(s.tool)} · ${s.target || "—"}`),
     h("p", {class: "muted"}, t("auditTaskLine", {g: taskName(s.task_id)})),
     h("div", {class: "box stats"}, stat(decisionWord(s.decision), t("auditDecision")),
@@ -79,6 +81,15 @@ function renderDetail() {
     h("details", {class: "box audit-block raw"}, h("summary", {}, t("auditIds")),
       h("p", {}, h("small", {}, `request_id: ${s.request_id}`), h("small", {}, `task_id: ${s.task_id || "—"}`))),
   ].filter(Boolean));
+}
+function download() {
+  const data = state.detail;
+  if (!data) return;
+  const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], {type: "application/json"});
+  const url = URL.createObjectURL(blob);
+  const link = h("a", {href: url, download: "audit-" + data.summary.request_id.replace(/[^\w-]/g, "_").slice(0, 80) + ".json"});
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function nodeName(graph, id) {
   const node = graph.nodes.find((n) => n.node_id === id);
@@ -148,5 +159,14 @@ $("refresh").addEventListener("click", refresh);
 $("faq-btn").addEventListener("click", () => openFaq());
 $("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", String($("sidebar").classList.toggle("open"))));
 // The panel links here with ?request=<id> to open one request directly.
-const wanted = new URLSearchParams(location.search).get("request");
-refresh().then(() => { if (wanted) select(wanted); });
+// The panel opens this page with ?task=<run id>; ?request=<id> opens one request directly.
+const params = new URLSearchParams(location.search);
+refresh().then(async () => {
+  const task = params.get("task");
+  if (task && state.tasks.some((x) => x.task_id === task)) {
+    $("task").value = task;
+    await loadList().catch(showError);
+  }
+  const wanted = params.get("request") || (state.items[0] && state.items[0].request_id);
+  if (wanted) select(wanted);
+});

@@ -33,7 +33,7 @@ Without them the test step ends with "Execution failed." and nothing runs.
 
 **SSS ve sözlük / FAQ and glossary** in the sidebar opens a searchable list of the platform's terms (Gateway, Policy, Graph Inspector, Detector, Masking, Supervisor, Permit Issuer, permit, Executor, test sandbox, human approval, audit log, prompt injection) and common questions, in Turkish and English. Where these terms appear on the page they are underlined with dots: hover for a short note, click to open the entry. The texts live in `ui/static/faq.js`; nothing is sent to a model.
 
-**Audit kaydını aç / Open audit log** shows the task's events in plain words, in the same design and language as the panel. Its link opens the detailed audit page at `/audit`: the same sidebar and cards, a task filter and search, every request with its final decision, the order of its events, its source relations (Graph) and whether its records are intact in the hash chain. Both pages share `ui/static/base.js` (helpers, dialogs, FAQ, event labels); the page reads the existing read-only `/api/audit/*` endpoints.
+**Audit kaydını aç / Open audit log** opens the audit page at `/audit`, filtered to the task, in the same design and language as the panel: the same sidebar and cards, a task filter and search, every request with its final decision, the order of its events, its source relations (Graph) and whether its records are intact in the hash chain, and a JSON download of the request. Both pages share `ui/static/base.js` (helpers, dialogs, FAQ, event labels); the page reads the existing read-only `/api/audit/*` endpoints.
 
 ## How it connects
 
