@@ -100,7 +100,7 @@ function openFaq(focus = null) {
 }
 
 /* ---- audit events in plain words ---- */
-const GOOD = ["check", "c-green"], BAD = ["x", "c-red"], ASK = ["person", "c-brown"], WARN = ["dash", "c-amber"];
+const GOOD = ["check", "c-green"], BAD = ["x", "c-red"], ASK = ["person", "c-brown"], WARN = ["dash", "c-amber"], NOTE = ["dash", "c-muted"];
 const decisionWord = (value) => (value && I18N[prefs.lang]["d_" + value] ? t("d_" + value) : value || t("d_none"));
 const decisionLook = (value) => ({ALLOW: GOOD, DENY: BAD, REVIEW: ASK}[value] || WARN);
 // One stored audit event -> [label, look, extra line or null]. Unknown types show their own name.
@@ -113,6 +113,7 @@ function describeEvent(e) {
     case "policy_decision": return [t("ev_policy", {d: decisionWord(m.decision)}), decisionLook(m.decision), why];
     case "graph_assessment":
       if (m.available === false) return [t("ev_graph_missing"), WARN, null];
+      if (m.risk_flags && m.risk_flags.length === 1 && m.risk_flags[0] === "UNTRUSTED_SOURCE_EXPOSURE") return [t("ev_graph_sources"), NOTE, null];
       return m.risk_flags && m.risk_flags.length ? [t("ev_graph_flags"), WARN, m.risk_flags.map((f) => (I18N[prefs.lang]["rf_" + f] ? t("rf_" + f) : f)).join(", ")] : [t("ev_graph_ok"), GOOD, null];
     case "detector_finding": return [t("ev_detector"), GOOD, null];
     case "delayed_payload_finding": return [t("ev_delayed"), WARN, null];

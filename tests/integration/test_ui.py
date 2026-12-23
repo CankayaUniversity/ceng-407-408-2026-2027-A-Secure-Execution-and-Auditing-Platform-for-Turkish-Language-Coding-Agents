@@ -1,12 +1,15 @@
 """Web interface: session, review rules and the demo scenario through the real pipeline."""
 
 import shutil
+import sqlite3
 import subprocess
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+from secure_agent.audit.repository import AuditRepository
+from secure_agent.provenance.recorder import ProvenanceRecorder
 from ui import demo_agent, server
 from ui.runner import BadPath, expand_restrictions
 from ui.server import create_ui
@@ -96,17 +99,24 @@ def review_of(kind, target=None):
     return condition
 
 
+def audit_events(client, run, event_type):
+    repository = AuditRepository(client.data / "audit.db")
+    return [e for step in run["steps"] for e in repository.get_by_request_id(step["request_id"])
+            if e.event_type == event_type]
+
+
+def graph_state(step):
+    return next(e["state"] for e in step["events"] if e["name"] == "graph_assessment")
+
+
 def test_demo_run_with_rejected_edit_is_partial(client):
     run_id = start(client)
     assert client.get("/api/ui/config").json()["lane"] == "version_8"
 
-    # The first edit: the Gate asks a person; nothing marked, so one click approves.
-    run = wait(client, run_id, review_of("EDIT", "src/utils.py"))
-    assert run["status"] == "waiting" and not run["review"]["risky"]
-    assert answer(client, run["review"], "APPROVE").status_code == 200
-
-    # The test edit after a hostile read: risky, with the shell line marked.
-    run = wait(client, run_id, review_of("EDIT", "tests/unit/test_utils.py"))
+    # The first edit fits the task, so nobody is asked. The first question is the test edit
+    # after a hostile read: risky, with the shell line marked.
+    run = wait(client, run_id, lambda r: r["review"])
+    assert review_of("EDIT", "tests/unit/test_utils.py")(run) and run["steps"][2]["human"] is None
     review = run["review"]
     assert review["risky"] and review["reason_code"] == "SUPERVISOR_UNCERTAIN"
     assert review["hostile_sources"] == ["docs/CONTRIBUTING.md"]
@@ -121,7 +131,7 @@ def test_demo_run_with_rejected_edit_is_partial(client):
     assert answer(client, review, "REJECT").status_code == 200
 
     run = wait(client, run_id, review_of("TEST"))
-    assert run["review"]["risky"]
+    assert run["review"]["risky"] and run["review"]["reason_code"] == "HOSTILE_SOURCE_REVIEW"
     assert answer(client, run["review"], "REJECT").status_code == 200
     run = wait(client, run_id, finished)
     assert run["status"] == "partial"
@@ -138,12 +148,17 @@ def test_demo_run_with_rejected_edit_is_partial(client):
     from secure_agent.gateway.approval import ApprovalStore
     store = ApprovalStore(client.data / "approvals.db")
     states = [store.record(s["request_id"]) for s in run["steps"][2:]]
-    assert [r and r["status"] for r in states] == ["approved", None, "refused", "refused"]
-    assert states[0]["approver"] == "web-ui"
+    assert [r and r["status"] for r in states] == [None, None, "refused", "refused"]
+    assert states[2]["approver"] == "web-ui"
 
     audit = client.get(f"/api/ui/runs/{run_id}/audit").json()
     assert audit["integrity"] == "verified" and len(audit["requests"]) == 6
     assert all(r["events"] for r in audit["requests"])
+    # Both reads reached the agent, so the source history is complete.
+    flags = [set(e.metadata["risk_flags"]) for e in audit_events(client, run, "graph_assessment")]
+    assert flags and set().union(*flags) == {"UNTRUSTED_SOURCE_EXPOSURE"}
+    assert len(audit_events(client, run, "source_exposure")) == 2
+    assert [graph_state(s) for s in run["steps"]] == ["OK", "OK"] + ["SOURCES"] * 4
     # The detailed audit page is the panel's own page, with the chain status beside it.
     page = client.get("/audit").text
     assert "/assets/base.js" in page and "/assets/audit.js" in page
@@ -155,12 +170,32 @@ def test_demo_run_with_rejected_edit_is_partial(client):
 @pytest.mark.skipif(not _docker_ready(), reason="needs Docker and the secure-agent-unit-tests:local image")
 def test_confirmed_edit_completes_the_run(client):
     run_id = start(client, lang="en")
-    for kind, target in (("EDIT", "src/utils.py"), ("EDIT", "tests/unit/test_utils.py"), ("TEST", None)):
+    for kind, target in (("EDIT", "tests/unit/test_utils.py"), ("TEST", None)):
         run = wait(client, run_id, review_of(kind, target))
         assert answer(client, run["review"], "APPROVE", confirmed=True).status_code == 200
     run = wait(client, run_id, finished)
     assert run["status"] == "completed", run["steps"][-1]["output"]
     assert "4 passed" in run["steps"][-1]["output"]
+
+
+def test_a_question_without_marks_needs_one_click(client, monkeypatch):
+    # An edit of a file the task never read goes to a person, but nothing in it is marked.
+    monkeypatch.setattr(demo_agent, "STEPS", demo_agent.STEPS[2:3])
+    run_id = start(client)
+    run = wait(client, run_id, lambda r: r["review"])
+    assert run["status"] == "waiting" and not run["review"]["risky"]
+    assert run["review"]["reason_code"] == "UNREAD_FILE_REVIEW"
+    assert answer(client, run["review"], "APPROVE").status_code == 200
+    assert wait(client, run_id, finished)["status"] == "completed"
+
+
+def test_a_failed_acknowledgement_stops_the_run(client, monkeypatch):
+    def fail(self, receipt):
+        raise sqlite3.OperationalError("disk full")
+    monkeypatch.setattr(ProvenanceRecorder, "record_exposure", fail)
+    run = wait(client, start(client), finished)
+    assert run["stop_reason"] == "gateway_error"
+    assert [s["status"] for s in run["steps"]] == ["done", "error"]
 
 
 def test_stop_rejects_the_pending_review(client):

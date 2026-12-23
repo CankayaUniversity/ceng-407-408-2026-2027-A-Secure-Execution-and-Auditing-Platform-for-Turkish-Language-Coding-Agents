@@ -76,7 +76,7 @@ function trail(step) {
       text = e.blocked ? t("e_text_blocked") : e.cut_lines.length ? t("e_text_cut", {n: e.cut_lines.length}) : t("e_text_ok");
       if (e.blocked) look = bad; else if (e.cut_lines.length) look = ["dash", "c-amber"];
     } else if (e.name === "tool_result_delivered") text = t("e_delivered");
-    else if (e.name === "graph_assessment") { text = t("e_graph_" + e.state); if (e.state !== "OK") look = ["dash", "c-amber"]; }
+    else if (e.name === "graph_assessment") { text = t("e_graph_" + e.state); if (e.state === "SOURCES") look = ["dash", "c-muted"]; else if (e.state !== "OK") look = ["dash", "c-amber"]; }
     else if (e.name === "detector_finding") text = t("e_detector");
     else if (e.name === "supervisor_decision") { text = t("e_sup_" + e.decision); look = {MISALIGNED: bad, UNCERTAIN: ask}[e.decision] || look; }
     else if (e.name === "supervisor_lines") text = t("e_sup_lines");

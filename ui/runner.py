@@ -36,6 +36,7 @@ from secure_agent.gateway.answer_check import TaskJournal
 from secure_agent.gateway.approval import ApprovalStore
 from secure_agent.gateway.routes import execute_tool
 from secure_agent.gateway.versions import VersionedGateway
+from secure_agent.provenance.models import ExposureReceipt
 from secure_agent.security.critical_files import CriticalFiles
 from secure_agent.security.permit_verifier import PermitVerifier
 from secure_agent.security.policy_engine import PolicyEngine
@@ -355,8 +356,11 @@ class TaskRunner:
                                             "reason_code": meta.get("reason_code")})
         elif kind == "graph_assessment":
             flags = meta.get("risk_flags") or []
-            self._event("graph_assessment", {"state": "FLAGS" if flags else
-                                             "OK" if meta.get("available") else "MISSING"})
+            # Having read a file is a note, not a risk: the Decision Engine does not act on it alone.
+            self._event("graph_assessment", {"state": "MISSING" if not meta.get("available") else
+                                             "OK" if not flags else
+                                             "SOURCES" if set(flags) == {"UNTRUSTED_SOURCE_EXPOSURE"}
+                                             else "FLAGS"})
         elif kind in ("detector_finding", "delayed_payload_finding"):
             cut = [n for first, last in meta.get("removed_lines") or [] for n in range(first, last + 1)]
             if cut and meta.get("where") == "result" and step["kind"] != "EDIT":
@@ -475,6 +479,9 @@ class TaskRunner:
                                   trust_level="untrusted")
             self._close(step, "error", reason_code="GATEWAY_ERROR")
             return None
+        if result.status == "success" and kind == "READ" and not self._acknowledge(call, result):
+            self._close(step, "error", reason_code="GATEWAY_ERROR")
+            return None
         if result.status == "success" and kind == "EDIT":
             new = call.arguments.content
             added, removed = count_changes(self._current[target], new)
@@ -484,6 +491,19 @@ class TaskRunner:
         self._close(step, "done" if result.status == "success" else
                     "denied" if result.status == "denied" else "error", output=result.output)
         return result
+
+    def _acknowledge(self, call, result: ToolResult) -> bool:
+        """Record that the text reached the agent, as SecureToolAdapter does over HTTP.
+
+        Without it the Graph Inspector reports GRAPH_INCOMPLETE and every later edit or test
+        goes to a person. False ends the run, like a failed acknowledgement in the adapter.
+        """
+        try:
+            self._recorder.record_exposure(ExposureReceipt(
+                request_id=call.request_id, task_id=call.task_id, source_id=result.source_id))
+        except Exception:
+            return False
+        return True
 
     def _close(self, step: dict[str, Any], status: str, **values: Any) -> None:
         with self._lock:
