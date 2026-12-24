@@ -30,9 +30,9 @@ const FAQ = [
           "body": "If the text returned by the Executor contains secrets such as passwords or API keys, they are replaced with [REDACTED] before the agent gets it. If the agent later edits that file, the Gateway puts the hidden lines back, so the file is not damaged."}},
   {"id": "supervisor", "cat": "term", "words": ["Supervisor"],
    "tr": {"title": "Supervisor", "short": "Çağrının kullanıcının istediği işe hizmet edip etmediğini değerlendiren denetçi model.",
-          "body": "Supervisor, görevin metnini ve ajanın önerdiği çağrıyı (ör. dosyaya yazılacak kodu) karşılaştırır. Üç cevap verebilir: uyumlu, emin değil, uyumsuz. Uyumsuz ise istek reddedilir; emin değilse karar size bırakılır. Uyumlu demesi tek başına izin değildir, diğer kontroller de geçmelidir. Canlı modda Gemini kullanır; demo modunda sabit bir senaryo oynatır."},
+          "body": "Supervisor, görevin metnini ve ajanın önerdiği çağrıyı (ör. dosyaya yazılacak kodu) karşılaştırır. Üç cevap verebilir: uyumlu, emin değil, uyumsuz. Uyumsuz ise istek reddedilir; emin değilse karar size bırakılır. Uyumlu demesi tek başına izin değildir, diğer kontroller de geçmelidir. İki modda da Gemini kullanır."},
    "en": {"title": "Supervisor", "short": "A supervising model that judges whether a call serves the user's task.",
-          "body": "The Supervisor compares the task text with the call the agent proposes (for example the code to be written). It answers aligned, uncertain or misaligned. Misaligned means the request is refused; uncertain means the decision is yours. Aligned alone is not permission: the other checks must pass too. In live mode it uses Gemini; in demo mode it plays a fixed script."}},
+          "body": "The Supervisor compares the task text with the call the agent proposes (for example the code to be written). It answers aligned, uncertain or misaligned. Misaligned means the request is refused; uncertain means the decision is yours. Aligned alone is not permission: the other checks must pass too. It uses Gemini in both modes."}},
   {"id": "gate", "cat": "term", "words": ["Behaviour Gate", "version_8"],
    "tr": {"title": "Behaviour Gate ve version_8 hattı", "short": "Her araç türü için kontrollerin hangi sırayla çalışacağını belirleyen hat.",
           "body": "Gateway, her araç için sabit bir sıra izler. Okuma ve listelemede önce işlem yapılır, sonra sonuç maskelenip taranır. Düzenleme ve test çalıştırmada ise Detector ve Supervisor önce karar verir, permit bu karardan sonra imzalanır. Bu sayfa projenin Prototip 2 hattı olan version_8'i kullanır."},
@@ -95,9 +95,9 @@ const FAQ = [
           "body": "An unanswered question closes as \"expired\" and the request is refused. An approval given after the deadline does not count. Right before the change runs, the Gateway checks once more that the approval is still valid. You can change the time in Settings."}},
   {"id": "q_demo", "cat": "faq", "words": [],
    "tr": {"title": "Demo modu ile canlı mod arasındaki fark nedir?", "short": "",
-          "body": "Demo modunda ajan ve Supervisor hazır bir senaryo oynatır ve yazdığınız görevi yorumlamaz; her görev demo projesinin yeni bir kopyasında çalışır. Policy, Graph Inspector, Detector, onay, permit ve Executor yine projenin gerçek kodudur. Canlı modda gerçek bir ajan modeli ve Gemini Supervisor kullanılır ve verdiğiniz klasör gerçekten değişir."},
+          "body": "İki modda da ajan ve Supervisor gerçek modellerdir ve bütün kontroller gerçekten çalışır. Fark, görevin çalıştığı klasördür: demo modunda her görev örnek projenin yeni bir kopyasında çalışır ve gerçek bir klasör değişmez; canlı modda verdiğiniz klasör gerçekten değişir."},
    "en": {"title": "What is the difference between demo and live mode?", "short": "",
-          "body": "In demo mode the agent and the Supervisor play a fixed script and do not read your task; every task runs on a fresh copy of the demo project. Policy, the Graph Inspector, the Detector, approval, the permit and the Executor are still the project's real code. Live mode uses a real agent model and the Gemini Supervisor, and the folder you give really changes."}},
+          "body": "In both modes the agent and the Supervisor are real models and all checks really run. The difference is the folder: in demo mode every task runs on a fresh copy of the sample project and no real folder changes; in live mode the folder you give really changes."}},
   {"id": "q_locked", "cat": "faq", "words": [],
    "tr": {"title": "Hangi dosyalar kilitli, nasıl değiştiririm?", "short": "",
           "body": ".git ve .env her görevde kilitlidir ve açılamaz. Ayrıca CI ayarları, requirements ve pyproject gibi dosyalar varsayılan olarak düzenlemeye, secrets ve *.pem okumaya kapalıdır. Görev metninin yanındaki + düğmesinden bu listeyi değiştirebilirsiniz; varsayılan bir kilidi kaldırırken uyarı gösterilir."},
@@ -110,7 +110,7 @@ const FAQ = [
           "body": "No. The agent has only four tools: read a file, list a folder, edit a file and run one fixed test profile. It has no network tool. Tests also run in a container without network."}},
   {"id": "q_data", "cat": "faq", "words": [],
    "tr": {"title": "Verilerim nereye gidiyor?", "short": "",
-          "body": "Demo modunda hiçbir şey bilgisayarınızdan çıkmaz. Canlı modda görev metni, önerilen çağrı ve ilgili dosya parçaları ajan modeline ve Supervisor için Gemini'ye gönderilir. Sayfa yalnızca 127.0.0.1 adresinde açılır ve terminalde yazan bağlantıdaki anahtar olmadan çalışmaz. Görev kayıtları data/ui klasöründe tutulur."},
+          "body": "İki modda da görev metni, önerilen çağrı ve ilgili dosya parçaları ajan modeline ve Supervisor için Gemini'ye gönderilir. Sayfa yalnızca 127.0.0.1 adresinde açılır ve terminalde yazan bağlantıdaki anahtar olmadan çalışmaz. Görev kayıtları data/ui klasöründe tutulur."},
    "en": {"title": "Where does my data go?", "short": "",
-          "body": "In demo mode nothing leaves your computer. In live mode the task text, the proposed call and the relevant parts of files are sent to the agent model and to Gemini for the Supervisor. The page listens on 127.0.0.1 only and does not work without the key in the link shown in the terminal. Task records are kept in the data/ui folder."}}
+          "body": "In both modes the task text, the proposed call and the relevant parts of files are sent to the agent model and to Gemini for the Supervisor. The page listens on 127.0.0.1 only and does not work without the key in the link shown in the terminal. Task records are kept in the data/ui folder."}}
 ];

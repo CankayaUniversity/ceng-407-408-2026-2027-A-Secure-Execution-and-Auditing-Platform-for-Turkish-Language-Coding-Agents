@@ -201,7 +201,6 @@ class Run:
     steps: list[dict[str, Any]] = field(default_factory=list)
     changes: list[dict[str, Any]] = field(default_factory=list)
     version: int = 0
-    scenario: str | None = None     # the scenario file the run was started from, if any
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.__dict__, "steps": [_public(step) for step in self.steps]}

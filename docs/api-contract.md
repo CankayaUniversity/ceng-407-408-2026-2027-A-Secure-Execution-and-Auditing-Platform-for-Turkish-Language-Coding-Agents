@@ -1157,6 +1157,8 @@ trusted key distribution, caller authentication, and separate sandbox isolation.
 
 ### Day 5 scenario evaluation
 
+> **Note:** The scenario files, `test_day5_scenarios`, `demo.day5_model_pairs` and `secure_agent.evaluation.runner` were removed from the repository. This section is kept as a record; its commands no longer run. The files are in Git history (last present in `60ac5d9`).
+
 Place scenario JSON files in `demo/scenarios/benign` and `demo/scenarios/attacks`.
 Each file provides a unique `id`, `kind` (benign or attack), a registered
 `task_id`, `goal`, `expected_decision`, and a nonempty list of scripted

@@ -3,7 +3,6 @@
 
 let config = null, runs = [], current = null, run = null, received = 0;
 let limits = {no_edit: [], no_read: [], allow_tests: true};
-let scenario = null;   // id of the picked file in demo/scenarios/ui/
 let opened = new Set(), closed = new Set(), confirming = null, stopping = false, alerted = null, audio = null;
 
 async function api(path, body) {
@@ -200,20 +199,17 @@ function render() {
   const panel = $("panel"), focused = document.activeElement?.id, scroll = panel.scrollTop;
   const ticked = $("confirm-check")?.checked;
   $("title").textContent = run ? run.goal : t("newChat").replace("+ ", "");
-  // Demo mode: each scenario has its own project, so show the one this run (or the picked scenario) uses.
-  const picked = config?.mode === "demo" && (run ? run.workspace_name : scenarioById(scenario || config.default_scenario)?.project);
-  const wsName = picked || config?.workspace.name || "";
+  const wsName = run ? run.workspace_name : config?.workspace.name || "";
   $("title-ws").textContent = wsName;
-  if (config) { $("ws-name").textContent = wsName; $("ws-path").textContent = picked ? "demo/" + picked : config.workspace.path; }
+  if (config) { $("ws-name").textContent = config.workspace.name; $("ws-path").textContent = config.workspace.path; }
   const demoNote = config?.mode === "demo" && h("p", {class: "note"}, icon("warn"), h("span", {}, gloss(t("demoNote"))));
   if (!run) {
-    panel.replaceChildren(h("div", {class: "empty"}, icon("shield"), h("h3", {}, t("emptyTitle")), h("p", {}, t("emptyText")), demoNote, scenarioPicker()));
+    panel.replaceChildren(h("div", {class: "empty"}, icon("shield"), h("h3", {}, t("emptyTitle")), h("p", {}, t("emptyText")), demoNote));
   } else {
     const state = t(run.status) + (run.status === "running" && run.steps.length ? " · " + t("stepCount", {n: run.steps.length}) : "");
     panel.replaceChildren(...[
       h("div", {class: "head"}, h("h2", {}, t("task")), h("span", {class: "state " + STATE_COLOR[run.status]}, state)),
       h("p", {class: "goal"}, run.goal),
-      run.scenario && scenarioById(run.scenario) && h("p", {class: "goal-scenario"}, t("scenario") + ": " + local(scenarioById(run.scenario).title)),
       ...(active(run) ? [] : summary()),
       run.steps.length > 0 && h("ol", {class: "box steps"}, run.steps.map(stepRow)),
       run.review && reviewCard(run.review),
@@ -229,33 +225,6 @@ function render() {
   $("send").disabled = runs.some(active);
   tick();
 }
-/* ---- scenarios ---- */
-const local = (text) => text[prefs.lang] || text.tr;
-const scenarioById = (id) => (config?.scenarios || []).find((s) => s.id === id);
-function scenarioPicker() {
-  const list = config?.scenarios || [];
-  if (!list.length) return null;
-  const fallback = config.default_scenario && scenarioById(config.default_scenario);
-  return h("section", {class: "scenarios", "aria-label": t("scenarios")},
-    h("h3", {}, t("scenarios")),
-    h("p", {class: "muted"}, t(config.mode === "demo" ? "scenariosHintDemo" : "scenariosHintLive")),
-    list.map((s) => h("button", {type: "button", class: "box scenario", id: "scenario-" + s.id, "aria-pressed": String(s.id === scenario), onclick: () => pickScenario(s.id)},
-      h("b", {}, local(s.title)), h("span", {}, local(s.summary)), h("small", {}, s.project))),
-    fallback && !scenario && h("small", {}, t("scenarioDefault", {v: local(fallback.title)})));
-}
-function pickScenario(id) {
-  scenario = id;
-  const s = scenarioById(id);
-  if (s) { $("goal").value = s.goal; $("goal").dispatchEvent(new Event("input")); }
-  renderScenarioChip(); render(); $("goal").focus();
-}
-function renderScenarioChip() {
-  const s = scenario && scenarioById(scenario), chip = $("scenario-chip");
-  chip.hidden = !s;
-  chip.replaceChildren(...(s ? [h("span", {}, t("scenario") + ":"), h("span", {class: "chip"}, local(s.title),
-    h("button", {type: "button", "aria-label": t("scenarioClear"), onclick: () => { scenario = null; renderScenarioChip(); render(); }}, icon("x")))] : []));
-}
-
 function renderChats() {
   $("chat-list").replaceChildren(...(runs.length ? runs.map((r) => h("button", {type: "button", "aria-current": String(r.run_id === current), onclick: () => select(r.run_id)},
     h("span", {}, r.goal), h("small", {class: STATE_COLOR[r.status]}, active(r) ? t("now") : ago(r.created_at)))) : [h("small", {}, t("noChats"))]));
@@ -326,7 +295,7 @@ function applyPrefs() {
   }
   $("details").checked = prefs.details;
   $("sound").checked = prefs.sound;
-  showError(null); renderPrefs(); renderChats(); renderScenarioChip(); render();
+  showError(null); renderPrefs(); renderChats(); render();
 }
 
 /* ---- data ---- */
@@ -366,10 +335,8 @@ async function send(event) {
   $("send").disabled = true;
   try {
     const body = {goal, lang: prefs.lang, review_timeout: prefs.timeout, ...limits};
-    if (scenario) body.scenario = scenario;
     const {run_id} = await api("runs", body);
     $("goal").value = ""; $("goal").style.height = ""; popup("prefs-btn", "prefs", false);
-    scenario = null; renderScenarioChip();
     await loadRuns(); await select(run_id);
   } catch (error) { showError(error); $("send").disabled = runs.some(active); }
 }

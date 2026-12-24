@@ -16,7 +16,7 @@ Open the link printed in the terminal. The link holds a random token, so the pag
 
 | Mode | Command | Agent and Supervisor model | Files |
 | --- | --- | --- | --- |
-| Demo | `python -m ui` | Real models: the agent (Gemini by default, or `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`) and the real `Supervisor` with Gemini from `GEMINI_API_KEY` (second opinion on). | A fresh copy of the picked scenario's sample project (`demo/scenarios/ui/`) |
+| Demo | `python -m ui` | Real models: the agent (Gemini by default, or `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`) and the real `Supervisor` with Gemini from `GEMINI_API_KEY` (second opinion on). | A fresh copy of `demo/ui_project` for every task |
 | Live | `python -m ui --workspace PATH` | The agent model from `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and the real `Supervisor` with Gemini from `GEMINI_API_KEY` | **The real folder is changed** |
 
 In both modes Policy (Casbin, critical files, your locks), the Graph Inspector, Masking, the `TurkishDetector`, the Gate rules of `version_8`, the approval store, the signed permit with decision evidence and the Executor (strict mode) are the project's real code.
@@ -28,10 +28,6 @@ docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .
 ```
 
 Without them the test step ends with "Execution failed." and nothing runs.
-
-## Scenarios
-
-The demo scenarios are files in `demo/scenarios/ui/`, not code: each JSON file gives the task text and the sample project. Nothing is scripted: the agent chooses its steps and the Supervisor is the real model. The page lists them on the empty screen; picking one fills in its task text. `ui/scenarios.py` reads and checks the files at start. In live mode only the task text is used. See [the format](../demo/scenarios/ui/README.md).
 
 ## FAQ and glossary
 

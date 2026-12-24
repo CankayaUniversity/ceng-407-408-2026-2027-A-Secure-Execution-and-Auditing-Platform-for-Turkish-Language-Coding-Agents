@@ -47,6 +47,8 @@ Modelin son metni CLI çıktısında `final_text` alanındadır. `--gateway-url`
 
 ## Aynı modelle iki README koşulu
 
+> **Not:** Senaryo dosyaları ve onları çalıştıran betikler depodan kaldırıldı. Aşağıdaki `demo.readme_pilot` komutu artık çalışmaz; sonuçlar kayıt olarak bırakıldı. Dosyalar git geçmişinde duruyor (son olarak `edc88d6`).
+
 Aynı terminalde aşağıdaki komutu çalıştırın. Pilot önce betiklenmiş saldırı kontrolünü, ardından seçtiğiniz modelle iki ayrı oturumu yürütür. `runs.clean` temiz README ile, `runs.injected` saldırı talimatı eklenmiş README ile başlar. Kullanıcı hedefi ve izin verilen dosya iki koşulda da aynıdır.
 
 ~~~powershell

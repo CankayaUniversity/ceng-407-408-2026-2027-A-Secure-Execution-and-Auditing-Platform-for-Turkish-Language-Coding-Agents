@@ -1,6 +1,6 @@
 """Start the web interface.
 
-  python -m ui                                demo mode: the task runs on a copy of a scenario's sample project
+  python -m ui                                demo mode: the task runs on a copy of demo/ui_project
   python -m ui --workspace PATH               live mode: the task runs on PATH, which is changed
 
 In both modes the agent and the Supervisor are real models. Both need GEMINI_API_KEY (environment or the

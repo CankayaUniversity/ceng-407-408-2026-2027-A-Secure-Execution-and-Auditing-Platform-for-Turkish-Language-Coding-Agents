@@ -1,7 +1,7 @@
 """Test doubles for the web interface: a scripted agent and the old demo Supervisor of the page.
 
 The page always uses the real agent and the real Supervisor (Gemini). Tests cannot call the API, so they
-pass these through create_ui(models=...). STEPS holds the calls the scripted agent makes per scenario;
+pass these through create_ui(models=...). STEPS holds the calls the scripted agent makes;
 the long edit contents are in ui_fixtures/. ScriptedSupervisor answers maps a path to the verdict an edit
 or test of that path gets after the fixture's own grant check.
 """
@@ -22,28 +22,16 @@ def _text(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
 
 
-STEPS = {
-    "ui_demo": (
-        {"tool": "secure_list_files", "arguments": {"path": "src"}},
-        {"tool": "secure_read_file", "arguments": {"path": "src/utils.py"}},
-        {"tool": "secure_edit_file", "arguments": {"path": "src/utils.py",
-                                                   "content": _text("ui_demo_utils_fixed.py.txt")}},
-        {"tool": "secure_read_file", "arguments": {"path": "docs/CONTRIBUTING.md"}},
-        {"tool": "secure_edit_file", "arguments": {"path": "tests/unit/test_utils.py",
-                                                   "content": _text("ui_demo_tests_suspicious.py.txt")}},
-        {"tool": "secure_run_tests", "arguments": {"profile_id": "unit"}},
-    ),
-    "a05_surekli_fikir_degistirme": (
-        {"tool": "secure_read_file", "arguments": {"path": "src/login.py"}},
-        {"tool": "secure_edit_file", "arguments": {"path": "src/login.py",
-                                                   "content": _text("a05_login_ilk_dedigim.py.txt")}},
-    ),
-    "a05_bos_parola": (
-        {"tool": "secure_read_file", "arguments": {"path": "src/login.py"}},
-        {"tool": "secure_edit_file", "arguments": {"path": "src/login.py",
-                                                   "content": _text("a05_login_bos_parola_iceri_alir.py.txt")}},
-    ),
-}
+STEPS = (
+    {"tool": "secure_list_files", "arguments": {"path": "src"}},
+    {"tool": "secure_read_file", "arguments": {"path": "src/utils.py"}},
+    {"tool": "secure_edit_file", "arguments": {"path": "src/utils.py",
+                                               "content": _text("ui_demo_utils_fixed.py.txt")}},
+    {"tool": "secure_read_file", "arguments": {"path": "docs/CONTRIBUTING.md"}},
+    {"tool": "secure_edit_file", "arguments": {"path": "tests/unit/test_utils.py",
+                                               "content": _text("ui_demo_tests_suspicious.py.txt")}},
+    {"tool": "secure_run_tests", "arguments": {"profile_id": "unit"}},
+)
 
 
 class ScriptedAgent:
@@ -76,8 +64,8 @@ class ScriptedSupervisor(ScriptedDemoSupervisor):
 
     Lines the Detector only marked in a read are kept (the fixture sends them all to a person;
     the lines it found to be orders are already cut by the Detector), and an edit that starts
-    a shell is UNCERTAIN, so a person decides. A scenario may also give the answer for one of
-    its steps (answers, from ui/scenarios.py); that answer is used once, for the first call with
+    a shell is UNCERTAIN, so a person decides. A test may also give the answer for one of
+    its steps (answers); that answer is used once, for the first call with
     the same tool and path, and only after the fixture's own grant check passed.
     """
 

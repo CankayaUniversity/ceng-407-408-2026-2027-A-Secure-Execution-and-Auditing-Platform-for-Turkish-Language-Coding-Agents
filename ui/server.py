@@ -34,20 +34,20 @@ from secure_agent.provenance.recorder import ProvenanceRecorder
 from secure_agent.provenance.repository import ProvenanceRepository
 from secure_agent.detection import TurkishDetector
 
-from .scenarios import DEFAULT_SCENARIO, SCENARIO_DIR, Scenario, load_scenarios
 from .runner import (
     ALWAYS_LOCKED, DEFAULT_NO_EDIT, DEFAULT_NO_READ, LANE, ROOT, BadPath, Run, Services,
     TaskRunner, is_risky,
 )
 
 STATIC = Path(__file__).with_name("static")
+DEMO_PROJECT = ROOT / "demo/ui_project"
 COOKIE = "guvenli_ajan"
 REVIEW_TIMEOUTS = (30, 60, 120, 300)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
-# (lang) -> (agent, supervisor factory); the factory gets the run's TaskRegistry. Live mode only.
-# (lang, scenario or None) -> (agent, supervisor factory); real models in both modes (live_models()).
-ModelFactory = Callable[[str, Any], tuple[Any, Any]]
+# (lang) -> (agent, supervisor factory); the factory gets the run's TaskRegistry. Real models in both
+# modes (live_models()).
+ModelFactory = Callable[[str], tuple[Any, Any]]
 
 
 class StartRun(BaseModel):
@@ -58,8 +58,6 @@ class StartRun(BaseModel):
     no_read: list[str] = Field(default_factory=list, max_length=200)
     allow_tests: bool = True
     review_timeout: int = 120
-    # Demo mode: which file of demo/scenarios/ui/ the scripted agent plays. None = the default one.
-    scenario: str | None = Field(default=None, max_length=64)
 
 
 class ResolveReview(BaseModel):
@@ -99,24 +97,19 @@ class RunStore:
 def create_ui(
     data_dir: str | Path, *, workspace: str | Path | None = None,
     models: ModelFactory | None = None, token: str | None = None,
-    scenario_dir: str | Path = SCENARIO_DIR,
 ) -> FastAPI:
     """Both modes use the real agent and the real Supervisor (models, see live_models()).
 
-    workspace=None is demo mode: the task runs on a fresh copy of the picked scenario's project
-    (demo/scenarios/ui/), so no real folder changes. With a workspace the task runs on that folder.
+    workspace=None is demo mode: the task runs on a fresh copy of demo/ui_project,
+    so no real folder changes. With a workspace the task runs on that folder.
     """
     demo = workspace is None
     if models is None:
         raise ValueError("The agent and the Supervisor are real models: pass models (see live_models()).")
-    scenarios = load_scenarios(Path(scenario_dir))
-    if demo and DEFAULT_SCENARIO not in scenarios:
-        raise ValueError(f"Demo mode needs the scenario {DEFAULT_SCENARIO!r} in {scenario_dir}.")
-    default = scenarios.get(DEFAULT_SCENARIO)
-    source = default.project if demo else Path(workspace).resolve(strict=True)
+    source = DEMO_PROJECT if demo else Path(workspace).resolve(strict=True)
     data = Path(data_dir).resolve()
     data.mkdir(parents=True, exist_ok=True)
-    if any(data.is_relative_to(s.project) for s in scenarios.values()) or data.is_relative_to(source):
+    if data.is_relative_to(source):
         raise ValueError("Keep the UI data directory outside the workspace.")
     token = token or secrets.token_urlsafe(24)
 
@@ -184,15 +177,13 @@ def create_ui(
         return {"mode": "demo" if demo else "live", "lane": LANE, "workspace": {
                     "name": source.name, "path": _short(source)},
                 "always_locked": ALWAYS_LOCKED, "default_no_edit": DEFAULT_NO_EDIT,
-                "default_no_read": DEFAULT_NO_READ, "review_timeouts": REVIEW_TIMEOUTS,
-                "scenarios": [s.public() for s in scenarios.values()],
-                "default_scenario": DEFAULT_SCENARIO if demo else None}
+                "default_no_read": DEFAULT_NO_READ, "review_timeouts": REVIEW_TIMEOUTS}
 
     @app.get("/api/ui/runs")
     def runs():
         items = {item["run_id"]: item for item in store.all()}
         items.update({run_id: r.run.to_dict() for run_id, r in runners.items()})
-        return [{k: item.get(k) for k in ("run_id", "goal", "status", "created_at", "workspace_name", "scenario")}
+        return [{k: item.get(k) for k in ("run_id", "goal", "status", "created_at", "workspace_name")}
                 for item in sorted(items.values(), key=lambda i: i["created_at"], reverse=True)]
 
     @app.post("/api/ui/runs", status_code=201)
@@ -201,34 +192,25 @@ def create_ui(
             raise HTTPException(422, {"code": "empty_goal"})
         if body.review_timeout not in REVIEW_TIMEOUTS:
             raise HTTPException(422, {"code": "bad_timeout"})
-        scenario = None
-        if demo:
-            scenario = scenarios.get(body.scenario or DEFAULT_SCENARIO)
-            if scenario is None:
-                raise HTTPException(422, {"code": "unknown_scenario", "value": body.scenario})
-        elif body.scenario is not None and body.scenario not in scenarios:
-            raise HTTPException(422, {"code": "unknown_scenario", "value": body.scenario})
         with start_lock:
             if any(r.active for r in runners.values()):
                 raise HTTPException(409, {"code": "busy"})
-            project = scenario.project if demo else source
-            target = project
+            target = source
             if demo:
-                target = data / "workspace" / project.name
+                target = data / "workspace" / source.name
                 shutil.rmtree(target.parent, ignore_errors=True)
-                shutil.copytree(project, target, ignore=shutil.ignore_patterns(
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns(
                     "__pycache__", ".pytest_cache"))
-            agent, supervisor = models(body.lang, scenario if demo else scenarios.get(body.scenario or ""))
+            agent, supervisor = models(body.lang)
             try:
                 runner = TaskRunner(
-                    goal=body.goal.strip(), workspace=target, workspace_name=project.name,
+                    goal=body.goal.strip(), workspace=target, workspace_name=source.name,
                     services=services, agent=agent, supervisor=supervisor,
                     detector=TurkishDetector(), mode="demo" if demo else "live", lang=body.lang,
                     no_edit=body.no_edit, no_read=body.no_read, allow_tests=body.allow_tests,
                     review_timeout=body.review_timeout, on_finish=store.save)
             except BadPath as error:
                 raise HTTPException(422, {"code": "bad_path", "value": str(error)}) from None
-            runner.run.scenario = body.scenario or (DEFAULT_SCENARIO if demo else None)
             runners[runner.run.run_id] = runner
             runner.start()
         return {"run_id": runner.run.run_id}
@@ -324,4 +306,4 @@ def live_models() -> ModelFactory:
     def supervisor(registry):
         return Supervisor(registry=registry, llm_client=client, second_opinion=True)
 
-    return lambda lang, scenario=None: (Agent(), supervisor)
+    return lambda lang: (Agent(), supervisor)

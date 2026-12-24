@@ -156,10 +156,3 @@ dialog::backdrop{background:#0007}dialog>div{display:grid;gap:14px}
 .graph{list-style:none;margin:0;padding:0;display:grid;gap:6px;font-size:15px}.graph li{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 @media(max-width:900px){.topbar #integrity{display:none}}
 .head-actions{display:flex;gap:10px;align-items:center}.head-actions .ghost{display:inline-flex;gap:6px;align-items:center;padding:4px 10px}.head-actions svg{width:16px;height:16px}
-
-/* scenario picker */
-.scenarios{width:min(640px,100%);display:grid;gap:8px;text-align:start;margin-top:8px}.scenarios h3{font-size:17px}.scenarios>p{font-size:14.5px}
-.scenario{display:grid;gap:3px;text-align:start;padding:11px 13px;color:var(--text2);cursor:pointer}.scenario b{color:var(--ink)}.scenario small{color:var(--muted)}
-.scenario:hover{border-color:var(--line)}.scenario[aria-pressed=true]{border-color:var(--navy);background:var(--tint)}
-.scenario-chip{display:flex;align-items:center;gap:6px;margin:0 0 8px;font-size:14.5px;color:var(--text2)}.scenario-chip .chip{background:var(--tint);border-color:var(--navy)}
-.goal-scenario{font-size:14.5px;color:var(--muted)}

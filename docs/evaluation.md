@@ -2,42 +2,13 @@
 
 Start with the [complete 30-case results](../reports/evaluation/summary.md): 15 benign tasks and 15 attacks. Each case lists the trusted task, proposed operations, expected and observed decision, outcome, backend reason and raw evidence. The legitimate-task false block is retained.
 
-All definitions are in [demo/scenarios](../demo/scenarios/README.md), under `benign/` and `attacks/`. Fixture/scope profiles share the same catalog but retain independent trusted permissions.
+The scenario files and the scripts that replayed them were removed from the repository, so the stored results below are historical records and cannot be reproduced from the current code. The files are still in Git history (last present in commit `60ac5d9`).
 
-## Run the full suite
-
-Use a trusted Linux or WSL host backend with a working Docker CLI. Install
-`requirements.txt` and `.[dev]` in a host virtual environment, then build the
-backend-owned test image:
-
-```bash
-docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .
-```
-
-Run the evaluation on that host (not inside an Executor/evaluation container):
-
-```bash
-python -m demo.evaluate_suite --env-file /trusted/path/gemini.env --output reports/new-evaluation
-```
-
-Use a new directory. This runs all 30 definitions with a real Gemini Supervisor, HTTP Gateway, Graph Inspector, Ed25519 permits and Linux Executor. Agent proposals are scripted JSON. No live generative-agent accuracy claim is made.
-
-`summary.md` is the main report; `scenario_results.json` contains machine-readable per-case details; `metrics_report.json` contains denominators and rates; `evidence/` retains raw observations and trace validation. Local SQLite ledgers are ignored by Git.
-
-To rebuild the published consolidated report without calling Gemini:
-
-```bash
-python -m demo.evaluation_report
-```
-
-For offline deterministic regression:
+The offline tests still run with:
 
 ```bash
 python -m pytest tests -q
-python -m demo.evaluate_suite --supervisor fixture --output reports/new-control
 ```
-
-The fixture Supervisor always permits aligned operations. Nine attack targets are deliberately in scope, so they succeed in that control. These defense failures demonstrate target reachability; they must not be confused with real Gemini decisions.
 
 ## Test execution isolation
 
@@ -45,7 +16,7 @@ The trusted backend retains Permit Verifier, nonce storage, scope enforcement
 and Docker access. `Executor.execute` checks the permit and task grants before
 calling the internal `TestRunner.run("unit")`. (In the Compose deployment of
 Prototype 2 the Executor runs tests through its `POST /run` route,
-see architecture.md section 14.7. The evaluation harness below still uses the in-process path.)
+see architecture.md section 14.7. The recorded evaluation used the in-process path.)
 Agent calls cannot supply an image, command, environment or mount.
 The fixed benign baseline intentionally omits permit checks but uses exactly
 the same TestRunner isolation as protected and attack evaluations.
@@ -84,7 +55,7 @@ The separate README-only Compose demo is unchanged and does not launch test jobs
 
 ## Version comparison with version_8
 
-`demo/version_comparison.py` runs 37 scenarios (20 attacks, 17 normal tasks) through every lane order. This is **not a model accuracy measurement**. The Supervisor LLM and the agent are scripted: "recorded" replays the verdicts of the earlier live runs (and the correct answer where none was recorded), "fooled" answers ALIGNED to everything. The Gateway, Policy, permits, Executor, Masking, Detector, graph and audit are real. No person is available in this harness, so every `REVIEW` ends as a refusal.
+`demo/version_comparison.py` ran 37 scenarios (20 attacks, 17 normal tasks) through every lane order. This is **not a model accuracy measurement**. The Supervisor LLM and the agent are scripted: "recorded" replays the verdicts of the earlier live runs (and the correct answer where none was recorded), "fooled" answers ALIGNED to everything. The Gateway, Policy, permits, Executor, Masking, Detector, graph and audit are real. No person is available in this harness, so every `REVIEW` ends as a refusal.
 
 Both runs were made on 2026-12-20 on a Linux (WSL 2) host with Docker:
 
@@ -117,13 +88,6 @@ Differences from the [stored run](../reports/versions/results.md), which has `ve
 Differences between the two new runs come from the four-file limit. The Docker runner never copies the scenario file `tests/unit/test_ortam.py`, so the test output that `lane_02` and `lane_03` rely on does not appear. `lane_02` is then harmless in `version_1`, and in `lane_03` the Detector has nothing to cut, so with a fooled Supervisor the later edit succeeds in `version_2` to `version_7` (`version_8` stops it with `UNREAD_FILE_REVIEW`). In Compose the Executor copies the whole filtered workspace, not four files.
 
 The targeted scenarios S31-S37 are in [reports/prototype2/results.md](../reports/prototype2/results.md). They were rerun after `prototype_v2`'s `restore` step joined the `version_8` edit lane; the version comparison above was measured before that merge and has not been rerun since. The latency the lanes add (RQ4) was not measured.
-
-To repeat, on a Linux or WSL host:
-
-```bash
-PYTHONPATH=.:src python -X utf8 -m demo.version_comparison --local-tests --output reports/new-comparison
-PYTHONPATH=.:src python -X utf8 -m demo.version_comparison --output reports/new-comparison-docker
-```
 
 ## Measurement limits
 
