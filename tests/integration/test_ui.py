@@ -8,9 +8,10 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from demo.scenarios import demo_agent
 from secure_agent.audit.repository import AuditRepository
 from secure_agent.provenance.recorder import ProvenanceRecorder
-from ui import demo_agent, server
+from ui import server
 from ui.runner import BadPath, expand_restrictions
 from ui.server import create_ui
 

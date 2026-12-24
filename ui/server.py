@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from demo.scenarios.demo_agent import ScriptedAgent, ScriptedSupervisor
 from secure_agent.audit.reader import AuditReader
 from secure_agent.audit.logger import AuditLogger
 from secure_agent.audit.repository import AuditRepository
@@ -34,14 +35,13 @@ from secure_agent.provenance.recorder import ProvenanceRecorder
 from secure_agent.provenance.repository import ProvenanceRepository
 from secure_agent.detection import TurkishDetector
 
-from .demo_agent import ScriptedAgent, ScriptedSupervisor
 from .runner import (
     ALWAYS_LOCKED, DEFAULT_NO_EDIT, DEFAULT_NO_READ, LANE, ROOT, BadPath, Run, Services,
     TaskRunner, is_risky,
 )
 
 STATIC = Path(__file__).with_name("static")
-DEMO_PROJECT = ROOT / "demo/ui_project"
+DEMO_PROJECT = ROOT / "demo/scenarios/ui_project"
 COOKIE = "guvenli_ajan"
 REVIEW_TIMEOUTS = (30, 60, 120, 300)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")

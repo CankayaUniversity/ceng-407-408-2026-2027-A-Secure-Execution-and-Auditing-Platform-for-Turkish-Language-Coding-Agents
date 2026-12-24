@@ -16,7 +16,7 @@ Open the link printed in the terminal. The link holds a random token, so the pag
 
 | Mode | Command | Agent and Supervisor model | Files |
 | --- | --- | --- | --- |
-| Demo | `python -m ui` | Scripted, offline. The Supervisor is the Gateway's demo fixture (`gateway/demo_supervisor.py`); it keeps lines the Detector only marked and is unsure about code that starts a shell. | A fresh copy of `demo/ui_project` for every task |
+| Demo | `python -m ui` or `python -m demo.scenarios ui` | Scripted, offline. The agent's steps are in `demo/scenarios/demo_agent.py`. The Supervisor is the Gateway's demo fixture (`gateway/demo_supervisor.py`); it keeps lines the Detector only marked and is unsure about code that starts a shell. | A fresh copy of `demo/scenarios/ui_project` for every task |
 | Live | `python -m ui --workspace PATH` | The agent model from `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and the real `Supervisor` with Gemini from `GEMINI_API_KEY` | **The real folder is changed** |
 
 In both modes Policy (Casbin, critical files, your locks), the Graph Inspector, Masking, the `TurkishDetector`, the Gate rules of `version_8`, the approval store, the signed permit with decision evidence and the Executor (strict mode) are the project's real code.

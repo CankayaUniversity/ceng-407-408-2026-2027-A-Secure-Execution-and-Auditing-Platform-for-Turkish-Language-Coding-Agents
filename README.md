@@ -40,7 +40,7 @@ See [setup, example data and limitations](docs/audit-viewer.md).
 - [Normal task and README prompt injection demo](docs/demo-guide.md)
 - [Agent model integration](docs/agent-integration.md)
 - [Evaluation workflow](docs/evaluation.md)
-- [All 30 scenario definitions and replay commands](demo/scenarios/README.md)
+- [All demo scenarios and the one command that runs them](demo/scenarios/README.md)
 - [Complete 15 benign / 15 attack results](reports/evaluation/summary.md)
 - [Final evaluation and release evidence](reports/docs/evaluation.md)
 - [Release checklist](reports/release_checklist.md)
