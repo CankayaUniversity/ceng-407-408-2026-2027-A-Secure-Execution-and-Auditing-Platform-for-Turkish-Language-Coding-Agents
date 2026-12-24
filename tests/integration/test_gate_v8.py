@@ -163,13 +163,15 @@ def test_a_file_the_task_never_read_goes_to_a_person(tmp_path):
     assert len(world.questions) == 1 and world.text("src/login.py") == "SAFE = True\n"
 
 
-def test_a_large_deletion_goes_to_a_person(tmp_path):
+def test_a_large_deletion_does_not_go_to_a_person(tmp_path):
+    # The LARGE_DELETION_REVIEW rule was removed: a read file with most of its lines deleted is written
+    # when the Supervisor agrees, and nobody is asked.
     world = World(tmp_path, approve=False)
+    shorter = "".join(OLD.splitlines(True)[:15])
     with vc.TestClient(world.app) as client:
         world.read(client, "notes.txt")
-        assert world.edit(client, "notes.txt", "".join(OLD.splitlines(True)[:15])).status_code == 403
-        assert world.edit(client, "notes.txt", OLD.replace("line 3\n", "LINE 3\n"), "small").status_code == 200
-    assert len(world.questions) == 1
+        assert world.edit(client, "notes.txt", shorter).status_code == 200
+    assert world.questions == [] and world.text("notes.txt") == shorter
 
 
 def test_a_file_changed_while_the_person_decides_is_not_overwritten(tmp_path):

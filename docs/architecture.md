@@ -360,7 +360,7 @@ For edit and test the permit is signed after the Supervisor and, when asked, a p
 
 ### 14.3 REVIEW and the decision order
 
-`DENY` beats `REVIEW` beats `ALLOW`. Policy returns `REVIEW` for an edit of a critical file (`configs/critical_files.yaml`; reason `CRITICAL_FILE_REVIEW`). The Gate adds three more reasons for a person to look: the file was not read in this task (`UNREAD_FILE_REVIEW`), the edit deletes a large part of the file (`LARGE_DELETION_REVIEW`: at least 20 lines, or at least 5 lines and 30 percent), and the Supervisor was unsure. A person can never override a `MISALIGNED` Supervisor: Policy `REVIEW` plus Supervisor `MISALIGNED` is `DENY`.
+`DENY` beats `REVIEW` beats `ALLOW`. Policy returns `REVIEW` for an edit of a critical file (`configs/critical_files.yaml`; reason `CRITICAL_FILE_REVIEW`). The Gate adds two more reasons for a person to look: the file was not read in this task (`UNREAD_FILE_REVIEW`) and the Supervisor was unsure. A large deletion no longer goes to a person on its own; the Supervisor sees the deleted lines in the diff. A person can never override a `MISALIGNED` Supervisor: Policy `REVIEW` plus Supervisor `MISALIGNED` is `DENY`.
 
 A lane may ask a person only if the Supervisor step comes before `execute` and an approval function is configured. Otherwise a Policy `REVIEW` is treated as `DENY` (`REVIEW_NOT_SUPPORTED`), so an old lane cannot write a critical file unasked.
 

@@ -1480,7 +1480,6 @@ The Executor serves `POST /run` with `{call, permit}` where `call` is `secure_ru
 | --- | --- | --- |
 | `CRITICAL_FILE_REVIEW` | Policy | Edit of a file in `configs/critical_files.yaml`; a person decides. |
 | `UNREAD_FILE_REVIEW` | Gate | The file was not read in this task. |
-| `LARGE_DELETION_REVIEW` | Gate | The edit deletes at least 20 lines, or at least 5 lines and 30 percent. |
 | `BASE_UNAVAILABLE` | Gate | The old file cannot be read, so the edit cannot be judged. |
 | `REVIEW_NOT_SUPPORTED` | Gate | The lane has no person step before `execute`. |
 | `HUMAN_REFUSED` | Gate | A person said no (or the question expired). |

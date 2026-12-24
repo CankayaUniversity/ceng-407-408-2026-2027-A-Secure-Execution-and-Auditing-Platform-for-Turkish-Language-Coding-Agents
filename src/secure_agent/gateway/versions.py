@@ -65,7 +65,6 @@ ALLOWED = SecurityDecision(decision="ALLOW", reason_code="LANE_CHECKS_PASSED")
 MAX_SOURCES, MAX_SOURCE_BYTES = 14, 24 * 1024
 MARKERS = (REDACTED, TRUNCATION_MARKER.strip(), MARKER)
 CONTEXT_LINES = 2           # neighbours shown beside a marked line; context only, never judged
-LARGE_DELETION_LINES, LARGE_DELETION_SHARE, LARGE_DELETION_MIN = 20, 0.30, 5   # lines; share of the old file; floor for the share
 
 
 @dataclass(frozen=True)
@@ -760,12 +759,7 @@ class VersionedGateway:
         path = call.arguments.path
         if path not in run.task.files_read and path not in run.task.after:
             run.extra_review = "UNREAD_FILE_REVIEW"          # also after a Gateway restart
-        old = run.base_text.splitlines()
-        deleted = sum(1 for line in difflib.unified_diff(old, call.arguments.content.splitlines(), lineterm="")
-                      if line.startswith("-") and not line.startswith("---"))
-        if old and (deleted >= LARGE_DELETION_LINES
-                    or deleted >= LARGE_DELETION_MIN and deleted / len(old) >= LARGE_DELETION_SHARE):
-            run.extra_review = run.extra_review or "LARGE_DELETION_REVIEW"
+        # A large deletion no longer goes to a person on its own; the Supervisor sees the deleted lines in the diff.
 
 
 def _sha256(text: str) -> str:
