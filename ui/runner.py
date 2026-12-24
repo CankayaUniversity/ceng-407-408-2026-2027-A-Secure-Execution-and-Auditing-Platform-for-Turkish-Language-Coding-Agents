@@ -246,7 +246,8 @@ class TaskRunner:
         registry.register(Task(task_id=run_id, user_goal=goal, workspace_id=run_id, scope_id=run_id))
         policy = PolicyEngine(registry=registry, model_path=ROOT / "configs/casbin_model.conf",
                               policy_path=ROOT / "configs/casbin_policy.csv")
-        policy.set_task_restrictions(run_id, no_read=expand_restrictions(no_read, files),
+        unreadable = expand_restrictions(no_read, files)
+        policy.set_task_restrictions(run_id, no_read=unreadable,
                                      no_edit=expand_restrictions(no_edit, files))
         self._policy = policy
         self._goal = goal
@@ -258,7 +259,8 @@ class TaskRunner:
                                            policy_version=policy.policy_version),
             registry=registry,
             workspace_roots={run_id: workspace}, require_decision=True,
-            test_runners={run_id: TestRunner(workspace, ROOT / "configs/test_profiles.yaml")})
+            test_runners={run_id: TestRunner(workspace, ROOT / "configs/test_profiles.yaml",
+                                             hidden=unreadable)})
         self._executor = executor
         logger = AuditLogger(_Tap(services.audit_repository, self._audit_event))
         self._gateway = VersionedGateway(
