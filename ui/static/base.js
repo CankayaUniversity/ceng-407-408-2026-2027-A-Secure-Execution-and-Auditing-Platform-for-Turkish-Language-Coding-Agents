@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const ICONS = {
-  folder: "M3 6h6l2 2h10v11H3z", gear: "M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
+  folder: "M3 6h6l2 2h10v11H3z", file: "M6 3h8l4 4v14H6zM14 3v4h4", gear: "M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
   chevron: "M6 9l6 6 6-6", plus: "M12 5v14M5 12h14", menu: "M4 7h16M4 12h16M4 17h16", check: "M5 13l4 4L19 7", x: "M6 6l12 12M18 6L6 18",
   dash: "M6 12h12", person: "M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c0-5 4-7 8-7s8 2 8 7z", clock: "M12 5a8 8 0 100 16 8 8 0 000-16zM12 9v4l2 2M10 2h4",
   warn: "M12 4L2 20h20zM12 10v4M12 17v.5", back: "M15 6l-6 6 6 6", download: "M12 4v11M7 10l5 5 5-5M5 20h14", help: "M12 3a9 9 0 100 18 9 9 0 000-18zM9.5 9.5a2.5 2.5 0 015 0c0 2-2.5 2-2.5 4M12 17v.5", search: "M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L20 20", shield: "M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6zM8.5 12l2.5 2.5L16 9.5", lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3",

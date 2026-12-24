@@ -18,6 +18,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI, HTTPException, Request
@@ -35,6 +36,9 @@ from secure_agent.provenance.recorder import ProvenanceRecorder
 from secure_agent.provenance.repository import ProvenanceRepository
 from secure_agent.detection import TurkishDetector
 
+from .chosen_files import (
+    MAX_CHOSEN_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES, ChosenFile, TooLarge, write_copy,
+)
 from .runner import (
     ALWAYS_LOCKED, DEFAULT_NO_EDIT, DEFAULT_NO_READ, LANE, ROOT, BadPath, Run, Services,
     TaskRunner, is_risky,
@@ -42,6 +46,8 @@ from .runner import (
 
 STATIC = Path(__file__).with_name("static")
 DEMO_PROJECT = ROOT / "demo/scenarios/ui_project"
+ENV_FILE = ROOT / ".env"
+GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 COOKIE = "guvenli_ajan"
 REVIEW_TIMEOUTS = (30, 60, 120, 300)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
@@ -58,6 +64,8 @@ class StartRun(BaseModel):
     no_read: list[str] = Field(default_factory=list, max_length=200)
     allow_tests: bool = True
     review_timeout: int = 120
+    files: list[ChosenFile] = Field(default_factory=list, max_length=MAX_CHOSEN_FILES)
+    files_name: str = Field(default="", max_length=200)
 
 
 class ResolveReview(BaseModel):
@@ -102,15 +110,19 @@ def create_ui(
     data_dir: str | Path, *, workspace: str | Path | None = None,
     models: ModelFactory | None = None, token: str | None = None,
 ) -> FastAPI:
-    """workspace=None is demo mode: scripted models and a fresh copy of the demo project."""
-    demo = workspace is None
-    if not demo and models is None:
+    """models=None is demo mode: scripted models and a fresh copy of the demo project.
+
+    In live mode a task runs on a copy of the files chosen in the page. Without chosen
+    files it runs in workspace itself; without a workspace it needs chosen files.
+    """
+    demo = models is None
+    if demo and workspace is not None:
         raise ValueError("A real workspace needs real models.")
     models = models or (lambda lang: _demo_models(lang))
-    source = DEMO_PROJECT if demo else Path(workspace).resolve(strict=True)
+    source = DEMO_PROJECT if demo else Path(workspace).resolve(strict=True) if workspace else None
     data = Path(data_dir).resolve()
     data.mkdir(parents=True, exist_ok=True)
-    if data.is_relative_to(source):
+    if source is not None and data.is_relative_to(source):
         raise ValueError("Keep the UI data directory outside the workspace.")
     token = token or secrets.token_urlsafe(24)
 
@@ -175,8 +187,10 @@ def create_ui(
 
     @app.get("/api/ui/config")
     def config():
-        return {"mode": "demo" if demo else "live", "lane": LANE, "workspace": {
-                    "name": source.name, "path": _short(source)},
+        return {"mode": "demo" if demo else "live", "lane": LANE,
+                "workspace": source and {"name": source.name, "path": _short(source)},
+                "file_limits": {"count": MAX_CHOSEN_FILES, "file_bytes": MAX_FILE_BYTES,
+                                "total_bytes": MAX_TOTAL_BYTES},
                 "always_locked": ALWAYS_LOCKED, "default_no_edit": DEFAULT_NO_EDIT,
                 "default_no_read": DEFAULT_NO_READ, "review_timeouts": REVIEW_TIMEOUTS}
 
@@ -193,24 +207,41 @@ def create_ui(
             raise HTTPException(422, {"code": "empty_goal"})
         if body.review_timeout not in REVIEW_TIMEOUTS:
             raise HTTPException(422, {"code": "bad_timeout"})
+        if body.files and demo:
+            raise HTTPException(422, {"code": "files_need_live"})
+        if not body.files and source is None:
+            raise HTTPException(422, {"code": "no_files"})
         with start_lock:
             if any(r.active for r in runners.values()):
                 raise HTTPException(409, {"code": "busy"})
-            target = source
-            if demo:
+            target, name = source, source.name if source else ""
+            copy = data / "files" / uuid4().hex if body.files else None
+            if copy is not None:
+                target, name = copy, body.files_name.strip() or body.files[0].path
+                try:
+                    write_copy(body.files, copy)
+                except BadPath as error:
+                    shutil.rmtree(copy, ignore_errors=True)
+                    raise HTTPException(422, {"code": "bad_path", "value": str(error)}) from None
+                except TooLarge:
+                    raise HTTPException(422, {"code": "files_too_large"}) from None
+            elif demo:
                 target = data / "workspace" / source.name
                 shutil.rmtree(target.parent, ignore_errors=True)
                 shutil.copytree(source, target, ignore=shutil.ignore_patterns(
                     "__pycache__", ".pytest_cache"))
-            agent, supervisor = models(body.lang)
             try:
+                agent, supervisor = models(body.lang)
                 runner = TaskRunner(
-                    goal=body.goal.strip(), workspace=target, workspace_name=source.name,
+                    goal=body.goal.strip(), workspace=target, workspace_name=name,
                     services=services, agent=agent, supervisor=supervisor,
                     detector=TurkishDetector(), mode="demo" if demo else "live", lang=body.lang,
                     no_edit=body.no_edit, no_read=body.no_read, allow_tests=body.allow_tests,
-                    review_timeout=body.review_timeout, on_finish=store.save)
+                    review_timeout=body.review_timeout,
+                    copy_path=_short(copy) if copy else None, on_finish=store.save)
             except BadPath as error:
+                if copy is not None:
+                    shutil.rmtree(copy, ignore_errors=True)
                 raise HTTPException(422, {"code": "bad_path", "value": str(error)}) from None
             runners[runner.run.run_id] = runner
             runner.start()
@@ -283,15 +314,35 @@ def _short(path: Path) -> str:
 def live_models() -> ModelFactory:
     """Read both model configurations once, then drop the keys from the environment.
 
-    Test runs are child processes and would inherit them.
+    Test runs are child processes and would inherit them. Values come from the environment
+    or the project's .env file. With only GEMINI_API_KEY the agent uses Gemini too, through
+    its OpenAI-compatible address.
     """
+    from dotenv import dotenv_values
+
     from agent.llm_client import LLMClient, LLMConfig
     from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
 
     from secure_agent.security.supervisor import Supervisor
 
-    config = LLMConfig.from_env()
-    client = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL))
+    settings = {**dotenv_values(ENV_FILE), **{k: v for k, v in os.environ.items() if v.strip()}}
+    gemini_key = (settings.get("GEMINI_API_KEY") or "").strip()
+    if not gemini_key:
+        raise ValueError(f"Live mode needs GEMINI_API_KEY. Copy .env.example to {ENV_FILE} "
+                         "and write the key there.")
+    gemini_model = settings.get("GEMINI_MODEL") or DEFAULT_MODEL
+    base_url, key = settings.get("LLM_BASE_URL"), settings.get("LLM_API_KEY")
+    try:
+        timeout = float(settings.get("LLM_TIMEOUT_SECONDS") or 60)
+    except ValueError:
+        raise ValueError("LLM_TIMEOUT_SECONDS must be a number.") from None
+    config = LLMConfig(
+        base_url=base_url or GEMINI_OPENAI_URL,
+        model=settings.get("LLM_MODEL") or ("" if base_url else gemini_model),
+        # The Gemini key is never sent to another address.
+        api_key=(key or None) if base_url else gemini_key, timeout_seconds=timeout)
+    os.environ["GEMINI_API_KEY"] = gemini_key
+    client = GeminiClient(model=gemini_model)
     for name in ("GEMINI_API_KEY", "LLM_API_KEY"):
         os.environ.pop(name, None)
 
