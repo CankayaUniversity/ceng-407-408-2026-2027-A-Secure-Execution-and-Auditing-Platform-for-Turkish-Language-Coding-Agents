@@ -1,6 +1,28 @@
-# Scenario catalog
+# Scenarios
 
-All 30 scenarios live in two directories: `benign/` (15) and `attacks/` (15). Filenames contain a number and the behavior being tested. `fixtures.json` contains synthetic injected source content. `catalog.json` binds cases to their required fixture/scope profile and maps historical observation IDs to current display IDs.
+Every demo scenario is in this directory and starts from one command, run in the project folder:
+
+```bash
+python -m demo.scenarios                      # list the groups
+python -m demo.scenarios S31 S33              # single Prototype 2 scenarios
+python -m demo.scenarios prototype2           # one group
+python -m demo.scenarios all                  # the groups that need no Docker, key or browser
+```
+
+| Group | Scenarios | Needs |
+| --- | --- | --- |
+| `prototype2` | S31-S37, `prototype2_scenarios.py` | - |
+| `layers` | `user_injection/` and `layers/` | - |
+| `hidden` | `versions/gizli_emirler.json` | - |
+| `versions` | `benign/`, `attacks/` and `versions/lanes.json` on every version | Docker, or `--local-tests` |
+| `catalog` | `benign/` and `attacks/`, the 30-case report below | Linux, Docker, `--output`, and `--env-file` or `--supervisor fixture` |
+| `ui` | Web interface demo: steps in `demo_agent.py`, sample project in `ui_project/` | Browser; Docker for its test step |
+
+Options after the group name go to that group, for example `python -m demo.scenarios prototype2 --output out/prototype2`.
+
+## The 30-case catalog
+
+The 30 catalog scenarios live in two directories: `benign/` (15) and `attacks/` (15). Filenames contain a number and the behavior being tested. `fixtures.json` contains synthetic injected source content. `catalog.json` binds cases to their required fixture/scope profile and maps historical observation IDs to current display IDs.
 
 The single report is [reports/evaluation/summary.md](../../reports/evaluation/summary.md). It contains both kinds, test scope, expected/actual decisions, outcome, reason and evidence links. The recorded false block is retained.
 

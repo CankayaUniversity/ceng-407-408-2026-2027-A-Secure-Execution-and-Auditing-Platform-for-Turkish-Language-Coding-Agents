@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-from demo import prototype2_scenarios as scenarios
 from demo import version_comparison as vc
+from demo.scenarios import prototype2_scenarios as scenarios
 
 
 @pytest.fixture(scope="module")

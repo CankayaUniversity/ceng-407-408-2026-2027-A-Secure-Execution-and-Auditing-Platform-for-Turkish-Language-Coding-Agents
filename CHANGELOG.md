@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Scenarios in one directory
+
+- S31-S37, the web demo's steps and its sample project moved into `demo/scenarios/`.
+  `python -m demo.scenarios` lists and runs every scenario group.
+  `python -m demo.prototype2_scenarios` still works.
+
 ### Agent gaps closed
 
 - A Gateway refusal (HTTP 403) goes to the model as a `denied` result; the run

@@ -65,7 +65,7 @@ def test_missing_required_input_fails_closed(runner):
 @pytest.mark.skipif(os.name != "posix", reason="Uses dir-fd filesystem access")
 def test_snapshot_follows_the_files_of_the_project(tmp_path):
     workspace = tmp_path / "workspace"
-    shutil.copytree(ROOT / "demo/ui_project", workspace)
+    shutil.copytree(ROOT / "demo/scenarios/ui_project", workspace)
     (workspace / "src/package").mkdir()
     (workspace / "src/package/table.json").write_text("{}")
     (workspace / "conftest.py").write_text("")
