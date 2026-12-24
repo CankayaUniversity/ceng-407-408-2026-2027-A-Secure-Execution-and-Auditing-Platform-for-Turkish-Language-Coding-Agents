@@ -177,7 +177,7 @@ function openAudit() {
   window.open("/audit?" + new URLSearchParams({task: run.run_id}), "_blank", "noopener");
 }
 function openChanges() {
-  openDialog(true, h("h3", {}, t("changes")), run.copy_path && h("p", {class: "muted"}, t("copyPlace", {p: run.copy_path})), run.changes.length ? run.changes.map(codeBox) : h("p", {}, t("noChanges")), closeButton());
+  openDialog(true, h("h3", {}, t("changes")), run.changes.length ? run.changes.map(codeBox) : h("p", {}, t("noChanges")), closeButton());
 }
 
 /* ---- main panel ---- */
@@ -199,13 +199,10 @@ function render() {
   const panel = $("panel"), focused = document.activeElement?.id, scroll = panel.scrollTop;
   const ticked = $("confirm-check")?.checked;
   $("title").textContent = run ? run.goal : t("newChat").replace("+ ", "");
-  const place = run ? {name: run.workspace_name, path: run.copy_path || (config?.workspace?.name === run.workspace_name ? config.workspace.path : "")}
-    : chosen.files.size ? {name: chosenName(), path: t("worksOnCopy")} : config?.workspace || {name: config ? t("noFiles") : "", path: ""};
-  $("title-ws").textContent = $("ws-name").textContent = place.name; $("ws-path").textContent = place.path;
+  $("title-ws").textContent = config?.workspace.name || "";
   const demoNote = config?.mode === "demo" && h("p", {class: "note"}, icon("warn"), h("span", {}, gloss(t("demoNote"))));
   if (!run) {
-    panel.replaceChildren(h("div", {class: "empty"}, icon("shield"), h("h3", {}, t("emptyTitle")), h("p", {}, t("emptyText")),
-      config && !config.workspace && !chosen.files.size && h("p", {}, t("chooseFirst")), demoNote || ""));
+    panel.replaceChildren(h("div", {class: "empty"}, icon("shield"), h("h3", {}, t("emptyTitle")), h("p", {}, t("emptyText")), demoNote));
   } else {
     const state = t(run.status) + (run.status === "running" && run.steps.length ? " · " + t("stepCount", {n: run.steps.length}) : "");
     panel.replaceChildren(...[
@@ -229,55 +226,6 @@ function render() {
 function renderChats() {
   $("chat-list").replaceChildren(...(runs.length ? runs.map((r) => h("button", {type: "button", "aria-current": String(r.run_id === current), onclick: () => select(r.run_id)},
     h("span", {}, r.goal), h("small", {class: STATE_COLOR[r.status]}, active(r) ? t("now") : ago(r.created_at)))) : [h("small", {}, t("noChats"))]));
-}
-
-/* ---- chosen files ---- */
-// Only names and text go to the server. It works on a copy, so the originals never change.
-const SKIPPED_FOLDERS = new Set([".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"]);
-const PROTECTED_NAME = /^\.(git|envrc|env(\..*)?)$/i;
-let chosen = {name: "", files: new Map(), skipped: []};
-async function textOf(file) {
-  const text = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(await file.arrayBuffer());
-  if (text.includes("\0")) throw new TypeError("binary");
-  return text;
-}
-async function choose(list, folder) {
-  const limits = config.file_limits, files = new Map(folder ? [] : chosen.files), skipped = [];
-  let name = folder ? "" : chosen.name;
-  for (const file of list) {
-    const parts = (folder ? file.webkitRelativePath : file.name).normalize("NFC").split("/");
-    if (folder) name = parts.shift();
-    if (parts.some((p) => SKIPPED_FOLDERS.has(p)) || parts.at(-1) === ".DS_Store") continue;
-    const path = parts.join("/");
-    if (parts.some((p) => PROTECTED_NAME.test(p)) || /[*?[\]\\]/.test(path) || file.size > limits.file_bytes) { skipped.push(path); continue; }
-    if (!files.has(path) && files.size >= limits.count) return showError({code: "too_many_files", value: limits.count});
-    try { await textOf(file); files.set(path, file); } catch { skipped.push(path); }
-  }
-  if ([...files.values()].reduce((n, f) => n + f.size, 0) > limits.total_bytes) return showError({code: "files_too_large"});
-  chosen = {name, files, skipped};
-  showError(null); popup("prefs-btn", "prefs", false); renderChosen(); renderPrefs(); render();
-  $("goal").focus();
-}
-const chosenName = () => chosen.name || (chosen.files.size === 1 ? [...chosen.files.keys()][0] : t("chosenFiles"));
-function clearChosen() { chosen = {name: "", files: new Map(), skipped: []}; renderChosen(); renderPrefs(); render(); }
-function renderChosen() {
-  const {files, skipped} = chosen, names = [...files.keys()];
-  $("chosen").hidden = !names.length && !skipped.length;
-  $("chosen").replaceChildren(icon(chosen.name ? "folder" : "file"), h("b", {}, names.length ? chosenName() : t("noFiles")), h("span", {class: "muted"}, t("fileCount", {n: names.length})),
-    h("button", {class: "icon-btn", type: "button", id: "clear-chosen", "aria-label": t("clearFiles"), title: t("clearFiles"), onclick: () => { clearChosen(); $("goal").focus(); }}, icon("x")),
-    ...(names.length > 1 ? [h("small", {}, names.slice(0, 6).join(", ") + (names.length > 6 ? " …" : ""))] : []),
-    ...(skipped.length ? [h("small", {class: "c-amber"}, t("filesSkipped", {n: skipped.length, p: skipped.slice(0, 4).join(", ") + (skipped.length > 4 ? " …" : "")}))] : []));
-}
-async function chosenBody() {
-  if (!chosen.files.size) return {};
-  // Read again: the person may have edited a file since choosing it.
-  try { return {files_name: chosenName(), files: await Promise.all([...chosen.files].map(async ([path, file]) => ({path, content: await textOf(file)})))}; }
-  catch { throw {code: "file_changed"}; }
-}
-function filesSection() {
-  if (config.mode === "demo") return h("div", {class: "pick-box"}, h("p", {class: "note"}, icon("warn"), h("span", {}, t("filesNeedLive"))));
-  const pick = (id, symbol, label) => h("button", {class: "ghost", type: "button", id: id + "-btn", onclick: () => $(id).click()}, icon(symbol), label);
-  return h("div", {}, h("div", {class: "pick"}, pick("pick-files", "file", t("pickFiles")), pick("pick-folder", "folder", t("pickFolder"))), h("small", {}, t("filesHint")));
 }
 
 /* ---- preferences ---- */
@@ -312,7 +260,6 @@ function pathList(list, symbol, title, hint) {
 function renderPrefs() {
   if (!config) return;
   $("prefs").replaceChildren(
-    h("div", {}, h("h3", {}, t("files"))), filesSection(),
     h("div", {}, h("h3", {}, t("prefs")), h("p", {class: "muted"}, t("prefsHint"))),
     pathList("no_edit", "lock", t("noEdit")), pathList("no_read", "eye", t("noRead"), t("noReadHint")),
     prefSection("commands", "terminal", t("commands"), limits.allow_tests ? "1" : "0",
@@ -337,7 +284,7 @@ function applyPrefs() {
   for (const el of document.querySelectorAll("[data-p]")) el.placeholder = t(el.dataset.p);
   $("goal").setAttribute("aria-label", t("goalLabel"));
   $("menu").setAttribute("aria-label", t("menu"));
-  $("prefs-btn").setAttribute("aria-label", t("plusLabel"));
+  $("prefs-btn").setAttribute("aria-label", t("prefs"));
   segment("theme-seg", "theme", [["light", t("light")], ["dark", t("dark")]]);
   segment("lang-seg", "lang", [["tr", "TR"], ["en", "EN"]]);
   if (config) {
@@ -346,7 +293,7 @@ function applyPrefs() {
   }
   $("details").checked = prefs.details;
   $("sound").checked = prefs.sound;
-  showError(null); renderPrefs(); renderChosen(); renderChats(); render();
+  showError(null); renderPrefs(); renderChats(); render();
 }
 
 /* ---- data ---- */
@@ -383,10 +330,9 @@ async function send(event) {
   event.preventDefault();
   const goal = $("goal").value.trim();
   if (!goal) return showError({code: "empty_goal"});
-  if (config && !config.workspace && !chosen.files.size) return showError({code: "no_files"});
   $("send").disabled = true;
   try {
-    const {run_id} = await api("runs", {goal, lang: prefs.lang, review_timeout: prefs.timeout, ...limits, ...await chosenBody()});
+    const {run_id} = await api("runs", {goal, lang: prefs.lang, review_timeout: prefs.timeout, ...limits});
     $("goal").value = ""; $("goal").style.height = ""; popup("prefs-btn", "prefs", false);
     await loadRuns(); await select(run_id);
   } catch (error) { showError(error); $("send").disabled = runs.some(active); }
@@ -401,9 +347,6 @@ $("new-chat").addEventListener("click", () => { select(null); $("goal").focus();
 $("settings-btn").addEventListener("click", () => popup("settings-btn", "settings", $("settings").hidden));
 $("faq-btn").addEventListener("click", () => openFaq());
 $("prefs-btn").addEventListener("click", () => popup("prefs-btn", "prefs", $("prefs").hidden));
-for (const [id, folder] of [["pick-files", false], ["pick-folder", true]]) {
-  $(id).addEventListener("change", async (e) => { const list = [...e.target.files]; e.target.value = ""; if (list.length) await choose(list, folder); });
-}
 $("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", String($("sidebar").classList.toggle("open"))));
 $("timeout").addEventListener("change", (e) => { prefs.timeout = Number(e.target.value); save(); });
 $("details").addEventListener("change", (e) => { prefs.details = e.target.checked; save(); render(); });
@@ -425,6 +368,7 @@ applyPrefs();
     config = await api("config");
     limits = {no_edit: [...config.default_no_edit], no_read: [...config.default_no_read], allow_tests: true};
     if (!config.review_timeouts.includes(prefs.timeout)) prefs.timeout = 120;
+    $("ws-name").textContent = config.workspace.name; $("ws-path").textContent = config.workspace.path;
     await loadRuns(); applyPrefs();
     const running = runs.find(active);
     if (running) await select(running.run_id);

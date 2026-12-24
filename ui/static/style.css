@@ -96,8 +96,6 @@ li.now{background:var(--tint)}li.ask{background:var(--brown-bg)}
 pre{margin:0;padding:10px 14px;overflow:auto;max-height:320px;font:13.5px/1.6 var(--mono)}
 .foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .final{padding:13px 16px;margin-bottom:16px;white-space:pre-wrap;overflow-wrap:anywhere}
-.chosen{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 14px;margin-bottom:8px}.chosen>svg{width:18px;height:18px;color:var(--navy);flex:none}.chosen b{overflow-wrap:anywhere}.chosen .icon-btn{width:32px;height:32px;margin-inline-start:auto}.chosen .icon-btn svg{width:14px;height:14px}.chosen small{flex-basis:100%;overflow-wrap:anywhere}
-.pick{display:flex;flex-wrap:wrap;gap:9px;margin-bottom:8px}.pick button{flex:1;display:flex;gap:9px;align-items:center;justify-content:center}.pick svg{width:18px;height:18px}
 .composer{display:flex;align-items:flex-end;gap:12px;padding:11px}
 .composer textarea{flex:1;border:0;background:none;resize:none;max-height:160px;padding:9px 2px;font-size:17px;outline-offset:4px}
 textarea::placeholder,input::placeholder{color:var(--muted);opacity:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
