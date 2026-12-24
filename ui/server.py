@@ -14,6 +14,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -48,6 +49,7 @@ STATIC = Path(__file__).with_name("static")
 DEMO_PROJECT = ROOT / "demo/scenarios/ui_project"
 ENV_FILE = ROOT / ".env"
 GEMINI_OPENAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+TIMEOUT_RETRIES = 2
 COOKIE = "guvenli_ajan"
 REVIEW_TIMEOUTS = (30, 60, 120, 300)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
@@ -320,7 +322,7 @@ def live_models() -> ModelFactory:
     """
     from dotenv import dotenv_values
 
-    from agent.llm_client import LLMClient, LLMConfig
+    from agent.llm_client import LLMClient, LLMConfig, LLMTimeout
     from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
 
     from secure_agent.security.supervisor import Supervisor
@@ -333,7 +335,7 @@ def live_models() -> ModelFactory:
     gemini_model = settings.get("GEMINI_MODEL") or DEFAULT_MODEL
     base_url, key = settings.get("LLM_BASE_URL"), settings.get("LLM_API_KEY")
     try:
-        timeout = float(settings.get("LLM_TIMEOUT_SECONDS") or 60)
+        timeout = float(settings.get("LLM_TIMEOUT_SECONDS") or 30)
     except ValueError:
         raise ValueError("LLM_TIMEOUT_SECONDS must be a number.") from None
     config = LLMConfig(
@@ -354,6 +356,17 @@ def live_models() -> ModelFactory:
 
         def _keep(self, text: str) -> None:
             self.final_text = text[:8_000]
+
+        def _send(self, payload):
+            # Gemini sometimes leaves one request unanswered while the next one takes seconds.
+            # Asking the model has no side effect, so it is safe to ask again.
+            for _ in range(TIMEOUT_RETRIES):
+                try:
+                    return super()._send(payload)
+                except LLMTimeout:
+                    print(f"Agent model: no answer in {config.timeout_seconds:g} s, asking again.",
+                          file=sys.stderr, flush=True)
+            return super()._send(payload)
 
     def supervisor(registry):
         return Supervisor(registry=registry, llm_client=client, second_opinion=True)

@@ -9,6 +9,7 @@
 - `GEMINI_API_KEY` in `.env` is enough; the agent then uses Gemini too.
 - A final answer from the agent model ended a live task as an unexpected error. It now
   ends the task normally.
+- An agent model request without an answer in 30 seconds is sent again, at most twice.
 - The change list shows the file as it was written, also when the Gateway put hidden
   lines back.
 
