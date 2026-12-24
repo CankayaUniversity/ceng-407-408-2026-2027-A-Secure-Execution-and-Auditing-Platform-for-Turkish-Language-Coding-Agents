@@ -176,8 +176,6 @@ def test_demo_run_with_rejected_edit_is_partial(client):
 
 
 @pytest.mark.skipif(not _docker_ready(), reason="needs Docker and the secure-agent-unit-tests:local image")
-@pytest.mark.xfail(reason="prototype_v2's TestRunner copies only src/login.py and the login tests, not "
-                          "demo/ui_project's tests (tefo e9c770a changes the runner; not taken)", strict=False)
 def test_confirmed_edit_completes_the_run(client):
     run_id = start(client, lang="en")
     for kind, target in (("EDIT", "tests/unit/test_utils.py"), ("TEST", None)):

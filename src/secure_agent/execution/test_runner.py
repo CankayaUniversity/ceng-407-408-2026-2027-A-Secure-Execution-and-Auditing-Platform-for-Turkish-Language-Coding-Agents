@@ -15,8 +15,9 @@ import os
 import subprocess
 import tarfile
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Thread
 from uuid import uuid4
 
@@ -33,8 +34,9 @@ class TestRunnerError(RuntimeError):
 
 # Backend-owned profile: never accept images, mounts, paths or commands from a call.
 TEST_IMAGE = "secure-agent-unit-tests:local"
-REQUIRED_FILES = ("src/login.py", "tests/unit/test_login.py")
-OPTIONAL_FILES = ("src/config.py", "tests/unit/test_extended_login.py")
+# What a job gets from the workspace; the rest of the project stays outside the container.
+INPUT_DIRECTORIES = ("src", "tests")
+INPUT_FILES = ("conftest.py",)
 MAX_CAPTURE_BYTES = 64 * 1024
 # Optional container runtime for the test job. "runsc" (gVisor) puts the job behind a user-space kernel;
 # it must be installed on the Docker host. Unset = Docker's default (runc). Anything else is refused.
@@ -89,7 +91,11 @@ class TestRunner:
         self,
         workspace_root: str | Path,
         config_path: str | Path,
+        *,
+        hidden: Iterable[str] = (),
     ) -> None:
+        """hidden: files or folders the task may not read; test code must not see them either."""
+        self._hidden = tuple(PurePosixPath(path).as_posix().casefold() for path in hidden)
         self.workspace_root = Path(workspace_root).resolve(strict=True)
 
         if not self.workspace_root.is_dir():
@@ -132,7 +138,7 @@ class TestRunner:
         claiming permit enforcement. This is not a network/agent entry point.
 
         snapshot is a ready tar archive of the files to run (the test launcher builds it from
-        execution/snapshot.py); without it the four fixed files of the benign baseline are used.
+        execution/snapshot.py); without it the project code of the workspace is used (see _snapshot).
         """
         if profile_id != "unit":
             raise UnknownTestProfile(
@@ -251,21 +257,30 @@ class TestRunner:
         return completed.stdout
 
     def _snapshot(self) -> bytes:
-        """Read only explicitly selected regular files through safe dir-fd access."""
-        from secure_agent.execution.filesystem import WorkspaceFileSystem
+        """Pack the project code: every regular file under src/ and tests/, plus conftest.py.
 
-        filesystem = WorkspaceFileSystem(self.workspace_root)
+        snapshot.collect reads the files (no links, no .env, size limits). Files elsewhere in
+        the workspace, such as keys or databases, and the hidden paths stay out of the job.
+        """
+        from secure_agent.execution.snapshot import SnapshotError, collect
+
+        try:
+            files = [item for item in collect(self.workspace_root) if self._selected(item.path)]
+        except SnapshotError as error:
+            raise TestRunnerError("The test input could not be read.") from error
+        if not any(item.path.startswith("tests/unit/") and item.path.endswith(".py") for item in files):
+            raise TestRunnerError("A required test input is missing.")
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as archive:
-            for name in (*REQUIRED_FILES, *OPTIONAL_FILES):
-                try:
-                    content = filesystem.read_file(name).encode("utf-8")
-                except FileNotFoundError:
-                    if name in OPTIONAL_FILES:
-                        continue
-                    raise TestRunnerError("A required test input is missing.") from None
-                member = tarfile.TarInfo(name)
-                member.size = len(content)
+            for item in files:
+                member = tarfile.TarInfo(item.path)
+                member.size = len(item.data)
                 member.mode = 0o444
-                archive.addfile(member, io.BytesIO(content))
+                archive.addfile(member, io.BytesIO(item.data))
         return buffer.getvalue()
+
+    def _selected(self, path: str) -> bool:
+        if path not in INPUT_FILES and path.split("/")[0] not in INPUT_DIRECTORIES:
+            return False
+        name = path.casefold()
+        return not any(name == hidden or name.startswith(hidden + "/") for hidden in self._hidden)

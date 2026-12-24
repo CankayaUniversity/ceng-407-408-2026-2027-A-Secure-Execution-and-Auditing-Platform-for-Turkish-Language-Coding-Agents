@@ -259,8 +259,8 @@ class TaskRunner:
                                            policy_version=policy.policy_version),
             registry=registry,
             workspace_roots={run_id: workspace}, require_decision=True,
-            # prototype_v2's TestRunner: it copies its own fixed list of files into the container.
-            test_runners={run_id: TestRunner(workspace, ROOT / "configs/test_profiles.yaml")})
+            test_runners={run_id: TestRunner(workspace, ROOT / "configs/test_profiles.yaml",
+                                             hidden=unreadable)})
         self._executor = executor
         logger = AuditLogger(_Tap(services.audit_repository, self._audit_event))
         self._gateway = VersionedGateway(
