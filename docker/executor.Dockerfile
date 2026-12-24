@@ -1,9 +1,12 @@
+FROM docker:27-cli AS dockercli
+
 FROM python:3.11-slim
 
 # Configure Python for container execution.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app/src
+    PYTHONPATH=/app/src \
+    TEST_LAUNCHER=1
 
 WORKDIR /app
 
@@ -17,6 +20,9 @@ RUN python -m pip install --no-cache-dir \
     "cryptography==50.0.2" \
     "rfc8785==0.1.4" \
     "casbin>=1.43.0"
+
+# The Docker client, to start the test containers over the mounted socket (docker-compose.yml).
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 
 # Create an unprivileged runtime user and workspace directory.
 RUN useradd --uid 10002 --create-home \

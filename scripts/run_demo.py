@@ -23,7 +23,8 @@ from pathlib import Path
 role = sys.argv[1]
 assert os.getuid() != 0, "Service must run as non-root."
 assert os.statvfs("/app").f_flag & os.ST_RDONLY, "Application mount must be read-only."
-assert not Path("/var/run/docker.sock").exists(), "Docker socket is mounted."
+# Only the Executor holds the Docker socket (it starts the test containers).
+assert Path("/var/run/docker.sock").exists() == (role == "executor"), "Unexpected Docker socket mount."
 assert not os.environ.get("DOCKER_HOST"), "Docker endpoint is configured."
 assert not Path("/app/issuer/private.pem").exists(), "Signing key is accessible."
 if role == "agent":
@@ -47,8 +48,8 @@ else:
     memory = (cgroups / "memory/memory.limit_in_bytes").read_text().strip()
     pids = (cgroups / "pids/pids.max").read_text().strip()
 assert int(quota) / int(period) == (0.5 if role == "agent" else 1.0), "CPU limit mismatch."
-assert int(memory) == 256 * 1024 * 1024, "Memory limit mismatch."
-assert int(pids) == 64, "Process limit mismatch."
+assert int(memory) == (256 if role == "agent" else 384) * 1024 * 1024, "Memory limit mismatch."
+assert int(pids) == (64 if role == "agent" else 128), "Process limit mismatch."
 """
 
 EXECUTOR_PROBE = """
@@ -239,7 +240,7 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
     print(f"Temiz Compose projesi {project}", flush=True)
     try:
         compose("build", timeout=600)
-        # The image the test containers start from. Built here, never by the launcher (it cannot build or pull).
+        # The image the test containers start from. Built here, never at test time (--pull=never).
         built = subprocess.run(
             ["docker", "build", "--file", str(ROOT / "docker/test-runner.Dockerfile"),
              "--tag", "secure-agent-unit-tests:local", str(ROOT)],

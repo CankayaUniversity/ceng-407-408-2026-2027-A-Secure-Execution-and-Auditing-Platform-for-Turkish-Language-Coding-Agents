@@ -1,26 +1,23 @@
-"""The only service that starts test containers.
+"""Test runs: the part of the Executor service that starts test containers.
 
-The Executor and the Gateway never see the Docker socket; this service does, and only through a socket
-proxy that allows container create/start/inspect/kill/remove and image inspect. It takes two things from the
-Gateway: a RunTests call (profile "unit", nothing else) and the permit for it. Everything else (image, mounts,
-command, limits) is fixed in code. It checks the permit with its own verifier and its own nonce ledger, and
-compares the files it would run with the tree hash the permit signed before a container is created.
+It takes two things from the Gateway: a RunTests call (profile "unit", nothing else) and the permit for it.
+Everything else (image, mounts, command, limits) is fixed in code. It compares the files it would run with the
+tree hash the permit signed before a container is created. The Executor service exposes it as POST /run
+(service.py) and holds the Docker socket for it.
 
     POST /run   {call, permit}  ->  {request_id, profile_id, exit_code, output, passed, failed}
 
-Errors that leave this service: Execution failed., TEST_CODE_CHANGED, PERMIT_REJECTED, POLICY_VERSION_MISMATCH.
+Errors: Execution failed., TEST_CODE_CHANGED, PERMIT_REJECTED, POLICY_VERSION_MISMATCH.
 """
 
 from __future__ import annotations
 
 import io
-import os
 import re
 import tarfile
 from pathlib import Path
 from threading import Lock
 
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -102,12 +99,18 @@ class Launcher:
 
 
 def create_launcher_app(launcher: Launcher) -> FastAPI:
+    """The run route on its own (tests); Compose adds it to the Executor app."""
     app = FastAPI(title="Internal Test Launcher", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    add_run_route(app, launcher)
+    return app
+
+
+def add_run_route(app: FastAPI, launcher: Launcher) -> None:
     @app.post("/run", response_model=LaunchResponse)
     async def run(request: Request) -> LaunchResponse:
         body = bytearray()
@@ -130,26 +133,3 @@ def create_launcher_app(launcher: Launcher) -> FastAPI:
         except (SnapshotError, TestRunnerError, OSError, ValueError, RuntimeError):
             raise HTTPException(503, "Execution failed.") from None
 
-    return app
-
-
-def create_compose_launcher() -> FastAPI:
-    """Compose entry point: public key, policy manifest and nonce ledger of its own."""
-    from secure_agent.security.critical_files import CriticalFiles
-    from secure_agent.security.policy_engine import PolicyEngine
-    from secure_agent.tasks.loader import registry_from_environment
-
-    public_key = Path(os.environ.get("LAUNCHER_PUBLIC_KEY_FILE", "/app/verifier/public.pem"))
-    workspace = Path(os.environ.get("LAUNCHER_WORKSPACE", "/workspace"))
-    nonce_db = Path(os.environ.get("LAUNCHER_NONCE_DB", "/app/state/nonce.db"))
-    config_dir = Path(os.environ.get("DEMO_CONFIG_DIR", "/app/configs"))
-    registry = registry_from_environment()
-    policy = PolicyEngine(
-        registry=registry, model_path=config_dir / "casbin_model.conf", policy_path=config_dir / "casbin_policy.csv",
-        critical_files=CriticalFiles.from_file(config_dir / "critical_files.yaml"),
-        manifest_path=os.environ.get("LAUNCHER_POLICY_MANIFEST_FILE", "/app/verifier/policy-manifest.json"),
-    )
-    verifier = PermitVerifier(load_pem_public_key(public_key.read_bytes()), nonce_db,
-                              policy_version=policy.policy_version)
-    runner = TestRunner(workspace, os.environ.get("TEST_PROFILES_FILE", str(config_dir / "test_profiles.yaml")))
-    return create_launcher_app(Launcher(workspace=workspace, runner=runner, verifier=verifier, registry=registry))

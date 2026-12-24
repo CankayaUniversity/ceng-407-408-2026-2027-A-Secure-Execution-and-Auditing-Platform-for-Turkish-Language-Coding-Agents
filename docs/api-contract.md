@@ -1470,9 +1470,9 @@ The consumer computes the hashes itself and compares them with the signed ones; 
 
 Errors that leave the service: `Execution failed.` (503), `BASE_CHANGED` (409), `PERMIT_REJECTED` (403), `POLICY_VERSION_MISMATCH` (403), plus 413 and 422 for size and shape.
 
-### 26.3 Test launcher (internal)
+### 26.3 Test runs (internal, Executor)
 
-`POST /run` with `{call, permit}` where `call` is `secure_run_tests` with `profile_id: "unit"`. Response `{request_id, profile_id, exit_code, output, passed, failed}`. Errors: `TEST_CODE_CHANGED` (409), `PERMIT_REJECTED` (403), `POLICY_VERSION_MISMATCH` (403), `Execution failed.` (503). The permit's `content_sha256` must equal the launcher's own tree hash of the workspace.
+The Executor serves `POST /run` with `{call, permit}` where `call` is `secure_run_tests` with `profile_id: "unit"`. Response `{request_id, profile_id, exit_code, output, passed, failed}`. Errors: `TEST_CODE_CHANGED` (409), `PERMIT_REJECTED` (403), `POLICY_VERSION_MISMATCH` (403), `Execution failed.` (503). The permit's `content_sha256` must equal the Executor's own tree hash of the workspace.
 
 ### 26.4 Reason codes added
 
@@ -1486,7 +1486,7 @@ Errors that leave the service: `Execution failed.` (503), `BASE_CHANGED` (409), 
 | `HUMAN_REFUSED` | Gate | A person said no (or the question expired). |
 | `APPROVAL_EXPIRED` | Gate | The approval ran out before the change was run. |
 | `BASE_CHANGED` | Executor | The file differs from the one the decision was made about; nothing was written. |
-| `TEST_CODE_CHANGED` | Test launcher | The test files differ from the signed tree hash; no container was created. |
+| `TEST_CODE_CHANGED` | Executor | The test files differ from the signed tree hash; no container was created. |
 | `TEST_CODE_UNAVAILABLE` | Gate | The test code could not be fetched for the Supervisor. |
 
 ### 26.5 Approval table

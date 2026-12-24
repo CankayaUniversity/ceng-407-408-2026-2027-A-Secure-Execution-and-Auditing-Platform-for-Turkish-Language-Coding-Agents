@@ -335,15 +335,13 @@ flowchart LR
     G --> P[Policy: Casbin, task mode, critical files]
     P -->|DENY| X[403, reason code]
     P --> L[Lane of the tool: detect, Supervisor, person, permit]
-    L -->|signed permit, after the decision| E[Executor: read, list, edit]
-    L -->|signed permit, after the decision| T[Test launcher]
-    T --> D[Docker socket proxy] --> C[Test container: no network, no environment]
+    L -->|signed permit, after the decision| E[Executor: read, list, edit, run tests]
+    E -->|tests: Docker socket| C[Test container: no network, no environment]
     E --> L
-    T --> L
     L -->|masked, detected| A
 ```
 
-The Agent reaches only the Gateway. The Gateway reaches the Executor (`executor_internal`) and the test launcher (`launcher_internal`). Only the test launcher reaches the Docker socket proxy (`docker_control`). Only the Executor writes the workspace; the test launcher mounts it read-only; the Agent and the Gateway mount it not at all.
+The Agent reaches only the Gateway. The Gateway reaches the Executor (`executor_internal`). Only the Executor writes the workspace; the Agent and the Gateway mount it not at all. Only the Executor holds the Docker socket.
 
 ### 14.2 Lane `version_8`
 
@@ -372,7 +370,7 @@ A lane may ask a person only if the Supervisor step comes before `execute` and a
 
 ### 14.5 Task file and modes
 
-`TASKS_FILE` points to a trusted YAML file (mounted read-only into the Gateway, Executor and test launcher). Each task has a mode: `read_only`, `test` or `edit`. The allowed tools are derived from the mode and from the non-empty grants; they are never listed by hand. Writable files must also be readable. Without `TASKS_FILE` the fixed README demo task is served. See `configs/tasks.example.yaml`.
+`TASKS_FILE` points to a trusted YAML file (mounted read-only into the Gateway and Executor). Each task has a mode: `read_only`, `test` or `edit`. The allowed tools are derived from the mode and from the non-empty grants; they are never listed by hand. Writable files must also be readable. Without `TASKS_FILE` the fixed README demo task is served. See `configs/tasks.example.yaml`.
 
 ### 14.6 Executor
 
@@ -385,20 +383,20 @@ All four tools go through `Executor.execute`, which verifies the permit before a
 - Gateway timeouts: read and list 5 s, edit 15 s, tests 45 s. An edit is never repeated after a timeout, because it may have been written; `BASE_CHANGED` makes a repeat safe for the Gate to decide.
 - `POST /test-manifest` returns the files a test run would start from, their hashes, the tree hash and the test code. It needs the header `X-Executor-Key`, a shared secret that keygen writes for the Gateway and the Executor only.
 
-### 14.7 Test launcher
+### 14.7 Test runs
 
-The test launcher is the only service that starts test containers. It receives a `RunTests` call (profile `unit`) and its permit from the Gateway and nothing else; image, mounts, command and limits are fixed in code.
+The Executor is the only service that starts test containers. On `POST /run` it receives a `RunTests` call (profile `unit`) and its permit from the Gateway and nothing else; image, mounts, command and limits are fixed in code.
 
 1. It lists the workspace with the same rules the Executor uses (`execution/snapshot.py`) and computes the tree hash.
 2. If the tree hash differs from the one in the permit, it stops with `TEST_CODE_CHANGED` before spending the nonce or creating a container.
 3. It verifies the permit with its own public key, policy manifest and nonce ledger.
 4. It starts one container (no network, no environment variables, read-only root, all capabilities dropped, 1 CPU, 256 MiB, 64 processes, no log driver), feeds it the files as a tar stream, kills and removes it after 30 s, and returns the last 10,000 characters, the exit code and the passed and failed counts.
 
-The Docker socket proxy allows container create, start, attach, inspect, kill and remove, image inspect and info; it denies exec, volumes, networks and build. It limits API paths, not the options in a create request. The launcher's flags are therefore fixed in code and only the Gateway can reach it. A stronger isolation (rootless Docker, gVisor or Sysbox) is recommended and remains an open risk; the container shares the host kernel.
+**Known risk.** The Docker socket is mounted into the Executor, without a proxy. Whoever takes over the Executor controls Docker, and so the host. The Executor runs no LLM and reaches only the Gateway's network, but a flaw in its code or libraries would not be contained. On Linux set `DOCKER_GID=$(stat -c %g /var/run/docker.sock)` before `docker compose up`; Docker Desktop uses 0.
 
-Test containers can run under gVisor: set `TEST_CONTAINER_RUNTIME=runsc` for the test launcher after installing `runsc` as a Docker runtime on the host (`runsc install`, then restart Docker). An unknown value is refused, and a runtime that is set but not installed makes `docker create` fail, so tests never fall back to `runc` silently. Docker Desktop on Windows does not ship gVisor; use a Linux host or WSL with its own Docker engine. The Behaviour Gate container runs with a read-only root file system; it writes only to the `audit_data` volume and a small `/tmp`.
+Test containers can run under gVisor: set `TEST_CONTAINER_RUNTIME=runsc` for the Executor after installing `runsc` as a Docker runtime on the host (`runsc install`, then restart Docker). An unknown value is refused, and a runtime that is set but not installed makes `docker create` fail, so tests never fall back to `runc` silently. Docker Desktop on Windows does not ship gVisor; use a Linux host or WSL with its own Docker engine. The Behaviour Gate container runs with a read-only root file system; it writes only to the `audit_data` volume and a small `/tmp`.
 
-The test containers start from the image `secure-agent-unit-tests:local`, built before Compose starts: `docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .` (`scripts/run_demo.py` does this). The launcher never builds or pulls an image; without it a test run fails and nothing runs.
+The test containers start from the image `secure-agent-unit-tests:local`, built before Compose starts: `docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .` (`scripts/run_demo.py` does this). The Executor never builds or pulls an image; without it a test run fails and nothing runs.
 
 ### 14.8 Not done in this iteration
 
@@ -410,5 +408,5 @@ The test containers start from the image `secure-agent-unit-tests:local`, built 
 
 1. On the edit and test path the permit label sits after the Supervisor and the person, not before them.
 2. Draw an arrow from the Policy box to the person for "critical file, review".
-3. Merge the Sandbox box with the test launcher and label it "no network, no environment".
+3. Label the Sandbox box "no network, no environment".
 4. Show on the Executor boxes that the listing hides `.env` and `.git`.

@@ -149,7 +149,7 @@ class TestRunner:
         ):
             raise TestRunnerError("Invalid unit test directory.")
 
-        # The test launcher is itself a container that may talk to Docker; nothing else may (TEST_LAUNCHER=1).
+        # The Executor container may talk to Docker (TEST_LAUNCHER=1 in its image); no other container may.
         trusted_launcher = os.environ.get("TEST_LAUNCHER") == "1"
         if os.name != "posix" or (not trusted_launcher and (
                 Path("/.dockerenv").exists() or Path("/run/.containerenv").exists())):

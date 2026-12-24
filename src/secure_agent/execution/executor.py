@@ -172,7 +172,7 @@ class Executor:
 
     @property
     def runs_tests(self) -> bool:
-        """True only for an Executor that holds a test runner itself (tests; Compose uses the launcher)."""
+        """True only for an Executor that holds a test runner itself (tests; Compose uses POST /run)."""
         return bool(self._test_runners)
 
     def _own_hashes(self, call) -> tuple[str | None, str | None]:

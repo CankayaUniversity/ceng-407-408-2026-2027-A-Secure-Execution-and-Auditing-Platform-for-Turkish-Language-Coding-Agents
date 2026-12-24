@@ -57,9 +57,9 @@ MANIFEST_TIMEOUT = 20
 
 
 class ExecutorClient:
-    """Forward a signed call to the internal executor (read, list, edit) or the test launcher (tests).
+    """Forward a signed call to the internal executor: /execute (read, list, edit) or /run (tests).
 
-    One request per call, no retries. The Executor holds the workspace; only the test launcher starts
+    One request per call, no retries. The Executor holds the workspace; only the Executor starts
     containers. The manifest of a test run comes from the Executor, over the same internal network.
     """
 

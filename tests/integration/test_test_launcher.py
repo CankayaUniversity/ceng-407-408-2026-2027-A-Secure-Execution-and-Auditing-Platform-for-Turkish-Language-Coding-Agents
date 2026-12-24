@@ -300,3 +300,20 @@ def test_a_hanging_test_is_killed_and_no_container_is_left(rig, tmp_path):
     with pytest.raises(TestRunnerError):
         _runner(rig.workspace, tmp_path, timeout=3).run("unit", snapshot=archive(collect(rig.workspace)))
     assert time.monotonic() - started < 30 and _leftovers() == []
+
+
+def test_the_executor_service_serves_the_run_route(rig):
+    """Compose adds /run to the Executor app; /execute still refuses test calls and spends nothing."""
+    from secure_agent.execution.executor import Executor
+    from secure_agent.execution.service import ExecutionRequest, create_executor_app
+
+    plain = Executor(registry=registry_for(frozenset({"secure_read_file", "secure_run_tests"})), workspace_roots={"w": rig.workspace})
+    call = rig.call()
+    permit = rig.permit(call)
+    with TestClient(create_executor_app(plain)) as client:
+        assert rig.post(client, call, permit).status_code == 404
+    with TestClient(create_executor_app(plain, launcher=rig.launcher)) as client:
+        refused = client.post("/execute", content=ExecutionRequest(call=call, permit=permit).model_dump_json())
+        assert refused.status_code == 422
+        assert rig.post(client, call, permit).status_code == 200
+    assert len(rig.runner.snapshots) == 1

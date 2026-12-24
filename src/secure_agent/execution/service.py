@@ -22,6 +22,8 @@ from secure_agent.common.schemas import (
 from secure_agent.execution.executor import ExecutionDenied, Executor
 from secure_agent.execution.filesystem import BaseChangedError
 from secure_agent.execution.snapshot import SnapshotError
+from secure_agent.execution.test_launcher import Launcher, add_run_route
+from secure_agent.execution.test_runner import TestRunner
 from secure_agent.security.permit_verifier import PermitVerifier
 from secure_agent.security.permit_verifier import PolicyVersionMismatch
 from secure_agent.tasks.loader import registry_from_environment
@@ -62,11 +64,13 @@ async def _read_body(request: Request, limit: int) -> bytes:
     return bytes(body)
 
 
-def create_executor_app(executor: Executor, *, manifest_key: bytes | None = None) -> FastAPI:
+def create_executor_app(executor: Executor, *, manifest_key: bytes | None = None,
+                        launcher: Launcher | None = None) -> FastAPI:
     """Dispatch every tool through Executor.execute, including its permit check.
 
     manifest_key switches on POST /test-manifest, which the Gateway calls with that key in the
-    X-Executor-Key header. Without a key the route does not exist. Errors that leave this service
+    X-Executor-Key header. Without a key the route does not exist. launcher switches on POST /run, the only
+    route that starts a test container (test_launcher.py). Errors that leave this service
     are only: Execution failed., BASE_CHANGED, PERMIT_REJECTED, POLICY_VERSION_MISMATCH.
     """
     app = FastAPI(title="Internal Executor", docs_url=None, redoc_url=None, openapi_url=None)
@@ -85,7 +89,7 @@ def create_executor_app(executor: Executor, *, manifest_key: bytes | None = None
         if len(body) > MAX_EXECUTION_REQUEST_BYTES and not isinstance(payload.call, EditFileToolCall):
             raise HTTPException(413, "Executor request is too large.")
         if payload.call.tool == "secure_run_tests" and not executor.runs_tests:
-            # Tests run in the test launcher, which checks the permit itself. Nothing is consumed here.
+            # Tests go to POST /run, which checks the permit itself. Nothing is consumed here.
             raise HTTPException(422, "Invalid executor request.")
 
         info: dict[str, str] = {}
@@ -109,6 +113,9 @@ def create_executor_app(executor: Executor, *, manifest_key: bytes | None = None
         if not isinstance(output, str):
             raise HTTPException(503, "Execution failed.")
         return ExecutionResponse(request_id=payload.call.request_id, output=output)
+
+    if launcher is not None:
+        add_run_route(app, launcher)
 
     if manifest_key is not None:
         @app.post("/test-manifest")
@@ -156,4 +163,6 @@ def create_compose_executor() -> FastAPI:
     )
     key_file = Path(os.environ.get("EXECUTOR_KEY_FILE", "/app/verifier/executor_key"))
     manifest_key = key_file.read_bytes().strip() if key_file.is_file() else None
-    return create_executor_app(executor, manifest_key=manifest_key or None)
+    runner = TestRunner(workspace, os.environ.get("TEST_PROFILES_FILE", str(config_dir / "test_profiles.yaml")))
+    launcher = Launcher(workspace=workspace, runner=runner, verifier=verifier, registry=registry)
+    return create_executor_app(executor, manifest_key=manifest_key or None, launcher=launcher)
