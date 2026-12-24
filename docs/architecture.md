@@ -349,7 +349,7 @@ The Agent reaches only the Gateway. The Gateway reaches the Executor (`executor_
 
 | Tool | Steps, in order |
 | --- | --- |
-| read | permit, execute, mask, detect, review (marked lines only go to the Supervisor; an undecided line goes to a person) |
+| read | permit, execute, mask, detect, review (marked lines only go to the Supervisor; a line it is unsure about is cut, no person is asked) |
 | list | permit, execute, mask, supervise |
 | edit | restore, intact, detect_edit, supervise, permit, execute |
 | run tests | detect_code, supervise, permit, execute, mask, detect |

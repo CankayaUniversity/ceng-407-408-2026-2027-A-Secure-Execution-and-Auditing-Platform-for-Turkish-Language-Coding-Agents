@@ -456,6 +456,19 @@ def test_version_7_asks_only_about_the_marked_lines(answer, approved, kept, tmp_
     assert response.json()["output"] == f"# Demo\n\n{ASK if kept else MARKER}\nSon.\n"
 
 
+@pytest.mark.parametrize("approved", [True, False, None])
+def test_version_8_cuts_unsure_read_lines_without_asking_a_person(approved, tmp_path, monkeypatch, lines):
+    lines["answer"] = "unsure"
+    asked = []
+    approve = None if approved is None else lambda **question: asked.append(question) or approved
+    gateway = Gateway(tmp_path, monkeypatch, version="version_8", approve=approve,
+                      files={"README.md": f"# Demo\n\n{ASK}\nSon.\n"})
+    with vc.TestClient(gateway.app) as client:
+        response = gateway.read(client)
+    assert response.status_code == 200 and asked == []
+    assert response.json()["output"] == f"# Demo\n\n{MARKER}\nSon.\n"
+
+
 def test_version_7_tells_the_edit_check_about_a_hostile_source(tmp_path, monkeypatch, lines):
     lines["answer"] = "cut"
     gateway = Gateway(tmp_path, monkeypatch, version="version_7",

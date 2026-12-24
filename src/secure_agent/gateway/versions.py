@@ -320,7 +320,10 @@ class VersionedGateway:
         unsure = sorted(set(answer.unsure) & set(marks) - cut)
         self._log(call, "supervisor_line_review", asked=sorted(marks), cut=sorted(cut), unsure=unsure,
                   reason_code=answer.reason_code)
-        if unsure:                        # a person decides; no answer means the lines are cut
+        if unsure and self.version.evidence:
+            # version_8: lines the Supervisor is unsure about are cut; no person is asked about a read.
+            cut |= set(unsure)
+        elif unsure:                      # older lanes: a person decides; no answer means the lines are cut
             approved = self._approve is not None and self._approve(
                 request_id=call.request_id, task=call.task_id, target=_target(call), reason=answer.reason_code,
                 diff="".join(f"{n}: {lines[n - 1]}" for n in unsure))
