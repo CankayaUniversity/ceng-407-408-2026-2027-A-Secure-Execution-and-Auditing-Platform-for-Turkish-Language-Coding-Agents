@@ -24,5 +24,5 @@ RUN mkdir -p /app/agent_key && chown agentuser:agentuser /app/agent_key
 
 USER agentuser
 
-# Start with the existing mock model.
-CMD ["python", "-m", "agent.agent_loop", "--llm-mode", "mock"]
+# The agent always asks a real model (Gemini by default; see agent/llm_client.py).
+CMD ["python", "-m", "agent.agent_loop"]

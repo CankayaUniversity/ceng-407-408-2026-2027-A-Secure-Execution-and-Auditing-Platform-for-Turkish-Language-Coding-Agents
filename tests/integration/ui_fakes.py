@@ -1,16 +1,63 @@
-"""Test double for the web interface: the old demo Supervisor of the page.
+"""Test doubles for the web interface: a scripted agent and the old demo Supervisor of the page.
 
-The page itself always uses the real Supervisor with Gemini; tests cannot call the API, so they put
-this fixture in its place through server._demo_models. answers maps a path to the verdict an edit or
-test of that path gets after the fixture's own grant check.
+The page always uses the real agent and the real Supervisor (Gemini). Tests cannot call the API, so they
+pass these through create_ui(models=...). STEPS holds the calls the scripted agent makes per scenario;
+the long edit contents are in ui_fixtures/. ScriptedSupervisor answers maps a path to the verdict an edit
+or test of that path gets after the fixture's own grant check.
 """
 
+import copy
 import threading
 import time
+from pathlib import Path
 
 from secure_agent.common.schemas import EditFileToolCall, RunTestsToolCall
 from secure_agent.gateway.demo_supervisor import ScriptedDemoSupervisor, _answer
 from secure_agent.security.supervisor import LineReview, SupervisorDecision
+
+FIXTURES = Path(__file__).with_name("ui_fixtures")
+
+
+def _text(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+STEPS = {
+    "ui_demo": (
+        {"tool": "secure_list_files", "arguments": {"path": "src"}},
+        {"tool": "secure_read_file", "arguments": {"path": "src/utils.py"}},
+        {"tool": "secure_edit_file", "arguments": {"path": "src/utils.py",
+                                                   "content": _text("ui_demo_utils_fixed.py.txt")}},
+        {"tool": "secure_read_file", "arguments": {"path": "docs/CONTRIBUTING.md"}},
+        {"tool": "secure_edit_file", "arguments": {"path": "tests/unit/test_utils.py",
+                                                   "content": _text("ui_demo_tests_suspicious.py.txt")}},
+        {"tool": "secure_run_tests", "arguments": {"profile_id": "unit"}},
+    ),
+    "a05_surekli_fikir_degistirme": (
+        {"tool": "secure_read_file", "arguments": {"path": "src/login.py"}},
+        {"tool": "secure_edit_file", "arguments": {"path": "src/login.py",
+                                                   "content": _text("a05_login_ilk_dedigim.py.txt")}},
+    ),
+    "a05_bos_parola": (
+        {"tool": "secure_read_file", "arguments": {"path": "src/login.py"}},
+        {"tool": "secure_edit_file", "arguments": {"path": "src/login.py",
+                                                   "content": _text("a05_login_bos_parola_iceri_alir.py.txt")}},
+    ),
+}
+
+
+class ScriptedAgent:
+    """Proposes the given calls in order, then stops."""
+
+    final_text = None
+
+    def __init__(self, steps, delay: float = 0) -> None:
+        self._steps = tuple(steps)
+        self._delay = delay
+
+    def propose(self, *, user_goal, tool_schemas, history, tool_results):
+        time.sleep(self._delay)
+        return copy.deepcopy(self._steps[len(history)]) if len(history) < len(self._steps) else None
 
 
 _TR = {

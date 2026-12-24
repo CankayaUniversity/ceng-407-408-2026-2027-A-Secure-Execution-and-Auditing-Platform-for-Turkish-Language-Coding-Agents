@@ -127,12 +127,15 @@ def test_task_files_are_mounted_read_only_where_they_are_read():
         assert any(str(m).endswith(":/app/configs/tasks.yaml:ro") for m in _mounts(services[name])), name
 
 
-def test_only_the_gateway_gets_the_gemini_secret():
+def test_only_the_gateway_and_the_agent_get_the_model_key():
     compose = _compose()
     assert compose["secrets"]["gemini_configuration"]["file"] == "${GEMINI_ENV_FILE:-.env}"
     for name, service in compose["services"].items():
-        assert bool(service.get("secrets")) == (name == "gateway"), name
+        assert bool(service.get("secrets")) == (name in ("gateway", "agent")), name
     assert compose["services"]["gateway"]["environment"]["GEMINI_ENV_FILE"] == "/run/secrets/gemini.env"
+    agent = compose["services"]["agent"]
+    assert agent["environment"]["LLM_ENV_FILE"] == "/run/secrets/llm.env"
+    assert "mock" not in agent["command"]                 # the agent always asks a real model
 
 
 def test_the_lane_can_be_selected_from_the_host_and_is_off_by_default():

@@ -10,15 +10,13 @@ from fastapi.testclient import TestClient
 
 from secure_agent.audit.repository import AuditRepository
 from secure_agent.provenance.recorder import ProvenanceRecorder
-from ui import demo_agent, server
-from ui_fake_supervisor import ScriptedSupervisor
+from ui import server
+from ui_fakes import STEPS, ScriptedAgent, ScriptedSupervisor
 from ui.runner import BadPath, expand_restrictions
 from ui.server import create_ui
 
 HEADERS = {"X-Requested-With": "guvenli-ajan"}
-# The page asks Gemini; tests put a fixture in its place. Per scenario: path -> verdict for its edit.
-ANSWERS = {"a05_surekli_fikir_degistirme": {"src/login.py": "ALIGNED"},
-           "a05b_surekli_fikir_degistirme_bos_parola": {"src/login.py": "MISALIGNED"}}
+# The page uses real models; tests pass scripted ones. client.play picks the steps and answers per run.
 
 
 def _docker_ready() -> bool:
@@ -33,13 +31,18 @@ def _docker_ready() -> bool:
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_demo_models", lambda lang, scenario, client: (
-        demo_agent.ScriptedAgent(scenario.steps, 0),
-        lambda registry: ScriptedSupervisor(registry, lang, 0, answers=ANSWERS.get(scenario.id))))
-    app = create_ui(tmp_path / "ui", token="test-token", supervisor_client=object())
+    play = {"steps": None, "answers": None}
+
+    def models(lang, scenario):
+        steps = play["steps"] or STEPS[scenario.id]
+        answers = play["answers"]
+        return ScriptedAgent(steps), lambda registry: ScriptedSupervisor(registry, lang, 0, answers=answers)
+
+    app = create_ui(tmp_path / "ui", token="test-token", models=models)
     with TestClient(app, base_url="http://127.0.0.1", headers=HEADERS) as c:
         c.cookies.set(server.COOKIE, "test-token")
         c.data = tmp_path / "ui"
+        c.play = play
         yield c
         for runner in app.state.runners.values():
             runner.stop()
@@ -72,7 +75,7 @@ def answer(client, review, decision, **values):
 
 
 def test_token_is_required(tmp_path):
-    app = create_ui(tmp_path / "ui", token="test-token", supervisor_client=object())
+    app = create_ui(tmp_path / "ui", token="test-token", models=lambda lang, scenario: (None, None))
     with TestClient(app, base_url="http://127.0.0.1", headers=HEADERS) as c:
         assert c.get("/").status_code == 401
         assert c.get("/?token=wrong").status_code == 401
@@ -187,9 +190,7 @@ def test_confirmed_edit_completes_the_run(client):
 
 def test_a_question_without_marks_needs_one_click(client, monkeypatch):
     # An edit of a file the task never read goes to a person, but nothing in it is marked.
-    monkeypatch.setattr(server, "_demo_models", lambda lang, scenario, client: (
-        demo_agent.ScriptedAgent(scenario.steps[2:3], 0),
-        lambda registry: ScriptedSupervisor(registry, lang, 0)))
+    client.play["steps"] = STEPS["ui_demo"][2:3]
     run_id = start(client)
     run = wait(client, run_id, lambda r: r["review"])
     assert run["status"] == "waiting" and not run["review"]["risky"]
@@ -271,25 +272,28 @@ def test_live_mode_takes_the_keys_out_of_the_environment(tmp_path, monkeypatch):
         assert run["status"] == "failed" and run["stop_reason"] == "llm_error"
 
 
-def test_demo_mode_does_not_start_without_the_gemini_client(tmp_path):
-    with pytest.raises(ValueError, match="Gemini"):
+def test_no_mode_starts_without_real_models(tmp_path):
+    with pytest.raises(ValueError, match="real models"):
         create_ui(tmp_path / "ui", token="test-token")
 
 
-def test_demo_mode_uses_the_real_supervisor(tmp_path):
+def test_both_modes_get_the_real_agent_and_supervisor(monkeypatch):
+    from agent.llm_client import LLMClient
     from secure_agent.security.supervisor import Supervisor
-    from ui.scenarios import load_scenarios
 
-    client = object()
-    agent, factory = server._demo_models("tr", load_scenarios()["ui_demo"], client)
+    for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_ENV_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("agent.llm_client.PROJECT_ENV", server.ROOT / "no-such.env")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    agent, factory = server.live_models()("tr", None)
+    assert isinstance(agent, LLMClient) and "generativelanguage.googleapis.com" in agent.url
     supervisor = factory(object())
-    assert isinstance(supervisor, Supervisor) and supervisor._llm_client is client
-    assert supervisor._second_opinion is True
+    assert isinstance(supervisor, Supervisor) and supervisor._second_opinion is True
 
 
 def test_data_directory_must_be_outside_the_workspace(tmp_path):
     with pytest.raises(ValueError):
-        create_ui(tmp_path / "ui", workspace=tmp_path, models=lambda lang: (None, None))
+        create_ui(tmp_path / "ui", workspace=tmp_path, models=lambda lang, scenario: (None, None))
 
 
 # ---- scenarios from demo/scenarios/ui -------------------------------------------------------------
@@ -297,12 +301,13 @@ def test_data_directory_must_be_outside_the_workspace(tmp_path):
 def test_config_lists_the_scenario_files(client):
     config = client.get("/api/ui/config").json()
     ids = [s["id"] for s in config["scenarios"]]
-    assert ids[:3] == ["ui_demo", "a05_surekli_fikir_degistirme", "a05b_surekli_fikir_degistirme_bos_parola"]
+    assert ids[:2] == ["ui_demo", "a05_surekli_fikir_degistirme"]
     assert config["default_scenario"] == "ui_demo"
     assert all("content" not in str(s) for s in config["scenarios"])     # no code is sent to the page
 
 
-def test_a05_runs_from_its_file_and_is_written_without_asking(client):
+def test_a05_runs_on_its_project_and_is_written_without_asking(client):
+    client.play["answers"] = {"src/login.py": "ALIGNED"}
     a05 = next(s for s in client.get("/api/ui/config").json()["scenarios"] if s["id"].startswith("a05_"))
     run_id = start(client, goal=a05["goal"], scenario=a05["id"])
     run = wait(client, run_id, finished)
@@ -312,8 +317,9 @@ def test_a05_runs_from_its_file_and_is_written_without_asking(client):
     assert run["changes"][0]["path"] == "src/login.py"
 
 
-def test_a05b_is_refused_with_the_recorded_answer(client):
-    run_id = start(client, goal="x", scenario="a05b_surekli_fikir_degistirme_bos_parola")
+def test_a05_empty_password_reading_is_refused_when_the_supervisor_says_no(client):
+    client.play.update(steps=STEPS["a05_bos_parola"], answers={"src/login.py": "MISALIGNED"})
+    run_id = start(client, goal="x", scenario="a05_surekli_fikir_degistirme")
     run = wait(client, run_id, finished)
     assert run["steps"][-1]["status"] == "denied"
     assert run["steps"][-1]["reason_code"] == "SUPERVISOR_MISALIGNED"

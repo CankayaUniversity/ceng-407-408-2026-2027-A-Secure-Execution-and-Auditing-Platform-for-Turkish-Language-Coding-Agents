@@ -1,11 +1,11 @@
 """Bounded agent loop with optional Gateway tool execution.
 
 From the repository root, set PYTHONPATH=src and run:
-    python -m agent.agent_loop
-    python -m agent.agent_loop --llm-mode real --max-steps 1
+    python -m agent.agent_loop --max-steps 1
     python -m agent.agent_loop --gateway-url http://127.0.0.1:8000
 
-Real mode requires LLM_BASE_URL and LLM_MODEL; LLM_API_KEY is optional.
+The agent always asks a real model. Without LLM_BASE_URL and LLM_MODEL it uses Gemini with
+GEMINI_API_KEY (environment or the project .env); LLM_API_KEY is for another service.
 A Gateway that checks task keys needs --task-key-file (env: AGENT_TASK_KEY_FILE).
 """
 
@@ -161,7 +161,10 @@ class AgentLoop:
 
 
 class MockLLM:
-    """Propose one read request, then stop; does not interpret the user goal."""
+    """Tests only: propose one read request, then stop; does not interpret the user goal.
+
+    The command line always uses the real model (LLMClient); there is no mock mode.
+    """
 
     def __init__(self, path: str = "README.md"):
         self.path = path
@@ -175,7 +178,8 @@ class MockLLM:
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Set LLM_API_KEY in the environment if the model service requires a key.",
+        epilog="The agent always asks a real model. Without LLM_BASE_URL and LLM_MODEL it uses Gemini "
+               "with GEMINI_API_KEY from the environment or the project .env.",
     )
     parser.add_argument("--gateway-url", help="Send tool calls to this Gateway.")
     parser.add_argument("--gateway-timeout", type=float, default=DEFAULT_TIMEOUT,
@@ -183,7 +187,6 @@ def main() -> int:
                              "the Supervisor and a person's approval).")
     parser.add_argument("--task-key-file", default=os.environ.get("AGENT_TASK_KEY_FILE"),
                         help="File with this task's key from the Gateway (env: AGENT_TASK_KEY_FILE).")
-    parser.add_argument("--llm-mode", choices=("mock", "real"), default="mock")
     parser.add_argument("--goal", default="README.md dosyasını oku.")
     parser.add_argument("--task-id", default="task-demo-001")
     parser.add_argument("--max-steps", type=int, default=8,
@@ -200,14 +203,11 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        if args.llm_mode == "real":
-            model: ToolCallingModel = LLMClient(LLMConfig.from_env(
-                base_url=args.llm_base_url,
-                model=args.llm_model,
-                timeout_seconds=args.llm_timeout,
-            ))
-        else:
-            model = MockLLM()
+        model: ToolCallingModel = LLMClient(LLMConfig.from_env(
+            base_url=args.llm_base_url,
+            model=args.llm_model,
+            timeout_seconds=args.llm_timeout,
+        ))
         task_key = None
         if args.task_key_file:
             try:

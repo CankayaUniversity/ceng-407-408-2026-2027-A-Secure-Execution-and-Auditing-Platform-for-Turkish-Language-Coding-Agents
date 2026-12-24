@@ -4,7 +4,7 @@ On the `almira` branch, startup also validates policy generation manifests.
 For changes to policy/scope configuration, follow the offline activation steps in
 [policy-version.md](policy-version.md); restarting only one service is insufficient.
 
-This guide covers the read-only README demo on the `prototype_v1` branch. The demo starts the Gateway and Executor, runs a mock Agent through the permit flow, and verifies SQLite persistence across service restarts.
+This guide covers the read-only README demo on the `prototype_v1` branch. The demo starts the Gateway and Executor, runs the real Agent (Gemini by default) through the permit flow, and verifies SQLite persistence across service restarts.
 
 ## 1. Check prerequisites
 
@@ -32,15 +32,18 @@ python3.11 scripts/run_demo.py
 
 The runner creates a uniquely named `secure-demo-...` Compose project with fresh named volumes. Docker assigns an available loopback port to the Gateway. A successful run exits with status 0 and prints the following status messages in Turkish.
 
-### Gemini Supervisor (required)
+### Real models (required)
 
-The Supervisor always asks Gemini over the API; the fixed `ReadmeDemoSupervisor` and the
-`SUPERVISOR_PROVIDER=fixture` choice were removed, and `docker-compose.gemini.yml` is now part of
-`docker-compose.yml`. Prepare a local `.env` from `.env.example` with `GEMINI_API_KEY` before
-`docker compose up` or `python scripts/run_demo.py`.
+The Supervisor and the Agent always ask real models over the API; the fixed `ReadmeDemoSupervisor`, the
+`SUPERVISOR_PROVIDER=fixture` choice and the Agent's `--llm-mode mock` were removed, and
+`docker-compose.gemini.yml` is now part of `docker-compose.yml`. Prepare a local `.env` from
+`.env.example` with `GEMINI_API_KEY` before `docker compose up` or `python scripts/run_demo.py`.
+By default the Agent uses Gemini's OpenAI-compatible endpoint with the same key; the egress proxy
+lets the Agent reach only that host (`LLM_EGRESS_ALLOW` changes it, together with `LLM_BASE_URL` and
+`LLM_MODEL`).
 
-Only Gateway receives the read-only
-`/run/secrets/gemini.env` mount. The other two services receive no API key. Set
+Gateway receives the read-only `/run/secrets/gemini.env` mount and Agent the same file as
+`/run/secrets/llm.env`. The Executor receives no API key. Set
 `GEMINI_ENV_FILE` to another host file path if needed, or `GEMINI_MODEL` to an
 explicit available model; default is `gemini-3.1-flash-lite`. Missing credentials
 or an unknown provider fail startup. Provider errors yield REVIEW, not execution.

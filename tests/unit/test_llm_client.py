@@ -14,6 +14,14 @@ from agent.tools import get_tool_schemas
 from secure_agent.common.schemas import AnswerReport, ToolResult
 
 
+@pytest.fixture(autouse=True)
+def no_local_keys(monkeypatch, tmp_path):
+    """Tests must not pick up a developer's .env or keys from the shell."""
+    monkeypatch.setattr("agent.llm_client.PROJECT_ENV", tmp_path / "no.env")
+    for name in ("LLM_ENV_FILE", "LLM_API_KEY", "GEMINI_API_KEY", "LLM_BASE_URL", "LLM_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def completion(tool="secure_read_file", arguments=None):
     return {"choices": [{
         "finish_reason": "tool_calls",
@@ -356,19 +364,34 @@ def test_environment_configuration_and_cli_precedence(monkeypatch):
         LLMConfig.from_env()
 
 
-def test_mock_cli_never_reads_real_configuration_or_connects(monkeypatch, capsys):
-    monkeypatch.setenv("LLM_BASE_URL", "invalid")
-    monkeypatch.setenv("LLM_MODEL", "")
-    monkeypatch.setenv("LLM_API_KEY", "invalid key")
-    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "invalid")
-    monkeypatch.setattr(
-        "agent.llm_client.build_opener", lambda *args: pytest.fail("Unexpected API use")
-    )
+def test_the_cli_has_no_mock_mode(monkeypatch, capsys):
+    monkeypatch.setattr("agent.llm_client.build_opener", lambda *args: pytest.fail("Unexpected API use"))
     monkeypatch.setattr(sys, "argv", ["agent.agent_loop", "--llm-mode", "mock"])
-    assert main() == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["stop_reason"] == "model_finished"
-    assert result["tool_calls"][0]["tool"] == "secure_read_file"
+    with pytest.raises(SystemExit) as caught:
+        main()
+    assert caught.value.code == 2 and "--llm-mode" in capsys.readouterr().err
+
+
+def test_without_settings_the_agent_asks_gemini_with_the_project_key(monkeypatch, tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("GEMINI_API_KEY=from-env-file\n", encoding="utf-8")
+    monkeypatch.setattr("agent.llm_client.PROJECT_ENV", env)
+    config = LLMConfig.from_env()
+    assert config.base_url.startswith("https://generativelanguage.googleapis.com/")
+    assert config.model == "gemini-3.1-flash-lite" and config.api_key == "from-env-file"
+
+
+def test_the_gemini_key_is_never_sent_to_another_service(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-only")
+    config = LLMConfig.from_env(base_url="https://models.example/v1", model="other")
+    assert config.api_key is None
+
+
+def test_the_key_can_come_from_a_secret_file(monkeypatch, tmp_path):
+    secret = tmp_path / "llm.env"
+    secret.write_text("# comment\nGEMINI_API_KEY='secret-file-key'\n", encoding="utf-8")
+    monkeypatch.setenv("LLM_ENV_FILE", str(secret))
+    assert LLMConfig.from_env().api_key == "secret-file-key"
 
 
 def test_real_cli_uses_selected_service_without_credentials_in_output(
@@ -378,7 +401,7 @@ def test_real_cli_uses_selected_service_without_credentials_in_output(
     responses.extend([completion(), finished()])
     monkeypatch.setenv("LLM_API_KEY", "private-test-key")
     monkeypatch.setattr(sys, "argv", [
-        "agent.agent_loop", "--llm-mode", "real", "--llm-base-url", "https://models.example/v1",
+        "agent.agent_loop", "--llm-base-url", "https://models.example/v1",
         "--llm-model", "cli-model", "--llm-timeout", "4", "--max-steps", "1",
         "--goal", "README.md dosyasını oku.", "--task-id", "cli-task",
     ])
@@ -393,21 +416,21 @@ def test_real_cli_uses_selected_service_without_credentials_in_output(
     assert "private-test-key" not in output
 
 
-def test_real_cli_requires_explicit_service_configuration(monkeypatch, capsys):
-    for name in ("LLM_MODEL", "LLM_BASE_URL", "LLM_API_KEY", "LLM_TIMEOUT_SECONDS"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(sys, "argv", ["agent.agent_loop", "--llm-mode", "real"])
+def test_cli_without_a_key_stops_before_any_request(monkeypatch, capsys):
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.setattr("agent.llm_client.build_opener", lambda *args: pytest.fail("Unexpected API use"))
+    monkeypatch.setattr(sys, "argv", ["agent.agent_loop"])
     with pytest.raises(SystemExit) as caught:
         main()
     assert caught.value.code == 2
-    assert "LLM_MODEL" in capsys.readouterr().err
+    assert "GEMINI_API_KEY" in capsys.readouterr().err
 
 
 def test_model_error_is_nonzero_cli_exit(service, monkeypatch, capsys):
     _, responses = service
     responses.append(TimeoutError())
     monkeypatch.setattr(sys, "argv", [
-        "agent.agent_loop", "--llm-mode", "real", "--llm-base-url", "https://models.example/v1",
+        "agent.agent_loop", "--llm-base-url", "https://models.example/v1",
         "--llm-model", "cli-model", "--llm-timeout", "1",
     ])
     assert main() == 1

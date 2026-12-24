@@ -70,7 +70,7 @@ services:
       dockerfile: docker/agent.Dockerfile
     profiles:
       - demo
-    command: ["python", "-m", "agent.agent_loop", "--llm-mode", "mock", "--gateway-url", "http://gateway:8000"]
+    command: ["python", "-m", "agent.agent_loop", "--gateway-url", "http://gateway:8000"]
     depends_on:
       gateway:
         condition: service_healthy
@@ -83,6 +83,14 @@ services:
       NO_PROXY: gateway,executor,127.0.0.1,localhost
       no_proxy: gateway,executor,127.0.0.1,localhost
       AGENT_TASK_KEY_FILE: /app/agent_key/task.key
+      # The agent always asks a real model; by default Gemini (the egress allows only that host),
+      # with the key from the same read-only secret file as the Gateway's.
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_ENV_FILE: /run/secrets/llm.env
+    secrets:
+      - source: gemini_configuration
+        target: llm.env
     volumes:
       - agent_keys:/app/agent_key:ro
     init: true

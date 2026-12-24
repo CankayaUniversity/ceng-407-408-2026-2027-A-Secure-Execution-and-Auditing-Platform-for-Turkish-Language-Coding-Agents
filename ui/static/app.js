@@ -240,7 +240,7 @@ function scenarioPicker() {
     h("h3", {}, t("scenarios")),
     h("p", {class: "muted"}, t(config.mode === "demo" ? "scenariosHintDemo" : "scenariosHintLive")),
     list.map((s) => h("button", {type: "button", class: "box scenario", id: "scenario-" + s.id, "aria-pressed": String(s.id === scenario), onclick: () => pickScenario(s.id)},
-      h("b", {}, local(s.title)), h("span", {}, local(s.summary)), h("small", {}, `${s.project} · ${t("scenarioSteps", {n: s.steps})}`))),
+      h("b", {}, local(s.title)), h("span", {}, local(s.summary)), h("small", {}, s.project))),
     fallback && !scenario && h("small", {}, t("scenarioDefault", {v: local(fallback.title)})));
 }
 function pickScenario(id) {

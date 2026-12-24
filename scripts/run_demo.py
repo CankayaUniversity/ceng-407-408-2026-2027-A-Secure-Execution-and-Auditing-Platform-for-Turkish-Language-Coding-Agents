@@ -259,12 +259,18 @@ def run_demo(*, keep: bool) -> None:
                 "python", "-c", AGENT_NETWORK_PROBE, executor_ip)
         print("Permit, görev anahtarı, ağ, mount ve cgroup kontrolleri geçti.", flush=True)
 
+        # The agent is a real model (Gemini): it chooses its own steps, so look for the README read
+        # among them instead of expecting exactly one call.
         output = compose("run", "--rm", "--no-deps", "-T", "agent")
         result = json.loads(output)
         require(result["stop_reason"] == "model_finished", "Agent görevi tamamlamadı.")
-        require(len(result["tool_results"]) == 1, "Bir adet araç sonucu bekleniyor.")
-        read = result["tool_results"][0]
-        require(read["status"] == "success", "İmzalı README okuması başarısız.")
+        calls = {call["request_id"]: call for call in result["tool_calls"]}
+        reads = [item for item in result["tool_results"] if item["status"] == "success"
+                 and calls.get(item["request_id"], {}).get("tool") == "secure_read_file"
+                 and calls[item["request_id"]]["arguments"].get("path") == "README.md"]
+        require(bool(reads), "İmzalı README okuması başarısız.")
+        read = reads[0]
+        done = sum(1 for item in result["tool_results"] if item["status"] == "success")
         require("API_KEY=[REDACTED]" in read["output"] and CANARY not in output,
                 "Agent çıktısı maskeleme kontrolünden geçmedi.")
         before = compose("exec", "-T", "gateway", "python", "-c",
@@ -277,7 +283,7 @@ def run_demo(*, keep: bool) -> None:
             "Beklenen provenance bağlantıları bulunamadı.",
         )
         nonces = compose("exec", "-T", "executor", "python", "-c", NONCE_PROBE).strip()
-        require(int(nonces) == 1, "Tek bir tüketilmiş permit bekleniyor.")
+        require(int(nonces) == done, "Her başarılı araç çağrısı için bir tüketilmiş permit bekleniyor.")
         print("İmzalı okuma, maskeleme, audit ve graph bağlantıları doğrulandı.", flush=True)
 
         compose("restart", "gateway", "executor")

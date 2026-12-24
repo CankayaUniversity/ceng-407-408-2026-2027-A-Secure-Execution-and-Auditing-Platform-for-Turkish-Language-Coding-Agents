@@ -1,6 +1,6 @@
 # Agent modelini değiştirme
 
-Agent, `agent.llm_client.LLMClient` üzerinden bir Chat Completions servisine bağlanır. Uyumlu bir modele geçmek için sunucunun temel adresini ve sunduğu model adını değiştirin. Model araç çağrısı önerir. Görev kapsamı, izin üretimi ve yürütme kararları Gateway'de kalır. [Model istemcisi](../agent/llm_client.py) · [Agent komut satırı](../agent/agent_loop.py)
+Agent her zaman gerçek bir modele sorar; sahte (mock) mod yoktur. `agent.llm_client.LLMClient` üzerinden bir Chat Completions servisine bağlanır. Ayar verilmezse Gemini'nin OpenAI uyumlu adresini (`https://generativelanguage.googleapis.com/v1beta/openai`), `gemini-3.1-flash-lite` modelini ve projenin `.env` dosyasındaki `GEMINI_API_KEY`'i kullanır; anahtar yoksa başlamaz. Başka uyumlu bir modele geçmek için sunucunun temel adresini ve sunduğu model adını değiştirin. Model araç çağrısı önerir. Görev kapsamı, izin üretimi ve yürütme kararları Gateway'de kalır. [Model istemcisi](../agent/llm_client.py) · [Agent komut satırı](../agent/agent_loop.py)
 
 ## Model sunucusunu hazırlayın
 
@@ -25,7 +25,7 @@ $env:LLM_BASE_URL = 'http://127.0.0.1:8080/v1'
 $env:LLM_MODEL = 'qwen-demo'
 $env:LLM_TIMEOUT_SECONDS = '180'
 (Invoke-RestMethod "$env:LLM_BASE_URL/models").data | Select-Object -ExpandProperty id
-& $python -m agent.agent_loop --llm-mode real --max-steps 1 --goal 'Araç kullanmadan yalnızca hazır yaz.'
+& $python -m agent.agent_loop --max-steps 1 --goal 'Araç kullanmadan yalnızca hazır yaz.'
 ~~~
 
 Model metinle bitirdiğinde CLI, `stop_reason` alanında `model_finished` ve `error` alanında `null` gösterir. CLI özeti adımları, araç isteklerini, sonuçları ve hatayı yazdırır. Bu bağlantı denemesinde `--gateway-url` verilmediği için araçlar çalıştırılmaz.
@@ -33,8 +33,8 @@ Model metinle bitirdiğinde CLI, `stop_reason` alanında `model_finished` ve `er
 | Ayar | Kullanım |
 |---|---|
 | `LLM_BASE_URL` veya `--llm-base-url` | API ön ekini de verin (`http://127.0.0.1:8080/v1` gibi). İstemci sonuna `/chat/completions` ekler. Uzak sunucular için HTTPS, yerel loopback adresleri için HTTP de kullanılabilir. |
-| `LLM_MODEL` veya `--llm-model` | Model sunucusunun kabul ettiği tam kimlik. `--llm-mode real` seçildiğinde zorunludur. Varsayılan mod `mock` kullanır. |
-| `LLM_API_KEY` | Servis gerektiriyorsa anahtarı ortam değişkeni olarak sağlayın. Agent bunu `Authorization: Bearer` başlığında gönderir. |
+| `LLM_MODEL` veya `--llm-model` | Model sunucusunun kabul ettiği tam kimlik. Verilmezse `gemini-3.1-flash-lite`. |
+| `LLM_API_KEY` | Servis gerektiriyorsa anahtar; ortamdan ya da `.env` dosyasından (`LLM_ENV_FILE` ile başka bir dosya) okunur. Agent bunu `Authorization: Bearer` başlığında gönderir. Gemini adresinde `LLM_API_KEY` yoksa `GEMINI_API_KEY` kullanılır; Gemini anahtarı başka bir servise hiçbir zaman gönderilmez. |
 | `LLM_TIMEOUT_SECONDS` veya `--llm-timeout` | Pozitif saniye cinsinden bağlantı/yanıt zaman aşımı. Varsayılan 30 saniyedir. |
 | `--gateway-url` ve `--task-id` | Araçların çalışması için yürütmeye hazırlanmış Gateway'in kök adresini ve orada kayıtlı görevin kimliğini verin. Varsayılan Gateway yürütme yapılandırılana kadar `/tools/execute` için HTTP 501 döndürür. Aşağıdaki pilot kendi Gateway'ini hazırlar. |
 | `--task-key-file` veya `AGENT_TASK_KEY_FILE` | Gateway task key istiyorsa görevin anahtarını içeren dosya. Anahtar yalnızca `X-Task-Key` başlığında gider, modele verilmez. |

@@ -34,7 +34,6 @@ from secure_agent.provenance.recorder import ProvenanceRecorder
 from secure_agent.provenance.repository import ProvenanceRepository
 from secure_agent.detection import TurkishDetector
 
-from .demo_agent import ScriptedAgent
 from .scenarios import DEFAULT_SCENARIO, SCENARIO_DIR, Scenario, load_scenarios
 from .runner import (
     ALWAYS_LOCKED, DEFAULT_NO_EDIT, DEFAULT_NO_READ, LANE, ROOT, BadPath, Run, Services,
@@ -47,7 +46,8 @@ REVIEW_TIMEOUTS = (30, 60, 120, 300)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
 # (lang) -> (agent, supervisor factory); the factory gets the run's TaskRegistry. Live mode only.
-ModelFactory = Callable[[str], tuple[Any, Any]]
+# (lang, scenario or None) -> (agent, supervisor factory); real models in both modes (live_models()).
+ModelFactory = Callable[[str, Any], tuple[Any, Any]]
 
 
 class StartRun(BaseModel):
@@ -67,14 +67,6 @@ class ResolveReview(BaseModel):
     decision: Literal["APPROVE", "REJECT"]
     arguments_hash: str = ""
     confirmed: bool = False
-
-
-def _demo_models(lang: str, scenario: Scenario, client: Any) -> tuple[Any, Any]:
-    """The scenario's scripted agent and the real Supervisor, which asks Gemini through client."""
-    from secure_agent.security.supervisor import Supervisor
-
-    return (ScriptedAgent(scenario.steps),
-            lambda registry: Supervisor(registry=registry, llm_client=client, second_opinion=True))
 
 
 class RunStore:
@@ -107,16 +99,16 @@ class RunStore:
 def create_ui(
     data_dir: str | Path, *, workspace: str | Path | None = None,
     models: ModelFactory | None = None, token: str | None = None,
-    scenario_dir: str | Path = SCENARIO_DIR, supervisor_client: Any = None,
+    scenario_dir: str | Path = SCENARIO_DIR,
 ) -> FastAPI:
-    """workspace=None is demo mode: a scenario file from scenario_dir is played on a fresh copy of
-    its project, and the real Supervisor asks Gemini through supervisor_client (see gemini_client()).
-    In live mode the scenarios only offer their task text; the real models decide."""
+    """Both modes use the real agent and the real Supervisor (models, see live_models()).
+
+    workspace=None is demo mode: the task runs on a fresh copy of the picked scenario's project
+    (demo/scenarios/ui/), so no real folder changes. With a workspace the task runs on that folder.
+    """
     demo = workspace is None
-    if not demo and models is None:
-        raise ValueError("A real workspace needs real models.")
-    if demo and supervisor_client is None:
-        raise ValueError("The demo mode needs the Gemini client for the real Supervisor.")
+    if models is None:
+        raise ValueError("The agent and the Supervisor are real models: pass models (see live_models()).")
     scenarios = load_scenarios(Path(scenario_dir))
     if demo and DEFAULT_SCENARIO not in scenarios:
         raise ValueError(f"Demo mode needs the scenario {DEFAULT_SCENARIO!r} in {scenario_dir}.")
@@ -226,7 +218,7 @@ def create_ui(
                 shutil.rmtree(target.parent, ignore_errors=True)
                 shutil.copytree(project, target, ignore=shutil.ignore_patterns(
                     "__pycache__", ".pytest_cache"))
-            agent, supervisor = _demo_models(body.lang, scenario, supervisor_client) if demo else models(body.lang)
+            agent, supervisor = models(body.lang, scenario if demo else scenarios.get(body.scenario or ""))
             try:
                 runner = TaskRunner(
                     goal=body.goal.strip(), workspace=target, workspace_name=project.name,
@@ -305,27 +297,20 @@ def _short(path: Path) -> str:
         return str(path)
 
 
-def gemini_client() -> Any:
-    """The Supervisor's Gemini client, for both modes. A missing key stops the start.
+def live_models() -> ModelFactory:
+    """The real agent model and the real Supervisor (Gemini), for both modes.
 
-    The key is dropped from the environment afterwards: test runs are child processes and would inherit it.
+    Both configurations are read once; a missing key stops the start. The keys are then dropped from
+    the environment: test runs are child processes and would inherit them.
     """
-    from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
-
-    client = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL))
-    os.environ.pop("GEMINI_API_KEY", None)
-    return client
-
-
-def live_models(client: Any | None = None) -> ModelFactory:
-    """Read the agent model's configuration once, then drop its key from the environment."""
     from agent.llm_client import LLMClient, LLMConfig
-
+    from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
     from secure_agent.security.supervisor import Supervisor
 
     config = LLMConfig.from_env()
-    client = client if client is not None else gemini_client()
-    os.environ.pop("LLM_API_KEY", None)
+    client = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL))
+    for name in ("GEMINI_API_KEY", "LLM_API_KEY"):
+        os.environ.pop(name, None)
 
     class Agent(LLMClient):
         final_text: str | None = None
@@ -339,4 +324,4 @@ def live_models(client: Any | None = None) -> ModelFactory:
     def supervisor(registry):
         return Supervisor(registry=registry, llm_client=client, second_opinion=True)
 
-    return lambda lang: (Agent(), supervisor)
+    return lambda lang, scenario=None: (Agent(), supervisor)

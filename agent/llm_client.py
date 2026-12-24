@@ -1,7 +1,8 @@
 """Configurable, serial tool calling over the Chat Completions HTTP protocol.
 
-No provider SDK or credentials are needed for importing this module or running
-MockLLM. Configuration is read only when real mode is explicitly selected.
+No provider SDK is needed. The agent always asks a real model; MockLLM (agent_loop) is for tests only.
+Without LLM_BASE_URL and LLM_MODEL the agent uses Gemini's OpenAI-compatible endpoint with the project's
+GEMINI_API_KEY, so one key serves both the agent and the Supervisor.
 The client proposes operations; authorization and execution stay in the Gateway.
 """
 
@@ -12,6 +13,7 @@ import ipaddress
 import json
 import math
 import os
+from pathlib import Path
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -68,6 +70,29 @@ class LLMTimeout(LLMError):
     """The model connection or response exceeded its socket timeout."""
 
 
+# Gemini's OpenAI-compatible Chat Completions endpoint; the Compose egress proxy allows this host.
+DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_MODEL = "gemini-3.1-flash-lite"
+GEMINI_HOST = "generativelanguage.googleapis.com"
+PROJECT_ENV = Path(__file__).resolve().parents[1] / ".env"
+
+
+def _env_file_values(path: Path) -> dict[str, str]:
+    """KEY=VALUE lines of a .env file (no dependency; quotes and comments handled simply)."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    values = {}
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.removeprefix("export ").partition("=")
+        values[key.strip()] = value.strip().strip("'\"")
+    return values
+
+
 @dataclass(frozen=True)
 class LLMConfig:
     """Trusted service configuration. base_url includes the API prefix, e.g. /v1."""
@@ -79,7 +104,7 @@ class LLMConfig:
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
-            raise ValueError("Set LLM_MODEL or --llm-model for real mode.")
+            raise ValueError("Set LLM_MODEL or --llm-model.")
         if not isinstance(self.base_url, str) or not self.base_url:
             raise ValueError("Set LLM_BASE_URL or --llm-base-url for real mode.")
         try:
@@ -130,18 +155,34 @@ class LLMConfig:
         model: str | None = None,
         timeout_seconds: float | None = None,
     ) -> "LLMConfig":
-        """CLI overrides environment; an API key is optional for local services."""
+        """CLI overrides environment; empty values fall back to Gemini (DEFAULT_BASE_URL, DEFAULT_MODEL).
+
+        The key is LLM_API_KEY, from the environment or the env file (LLM_ENV_FILE, else the project's
+        .env). Only for the Gemini host, GEMINI_API_KEY is used when LLM_API_KEY is not set, so the
+        Gemini key is never sent to another service. Gemini without a key stops here. A local service
+        may run without a key.
+        """
         if timeout_seconds is None:
             try:
                 timeout_seconds = float(os.environ.get("LLM_TIMEOUT_SECONDS", "30"))
             except ValueError:
                 raise ValueError("LLM_TIMEOUT_SECONDS must be a number.") from None
-        return cls(
-            base_url=base_url if base_url is not None else os.environ.get("LLM_BASE_URL", ""),
-            model=model if model is not None else os.environ.get("LLM_MODEL", ""),
-            api_key=os.environ.get("LLM_API_KEY") or None,
-            timeout_seconds=timeout_seconds,
-        )
+        base_url = base_url or os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL
+        model = model or os.environ.get("LLM_MODEL") or DEFAULT_MODEL
+        env_file = os.environ.get("LLM_ENV_FILE")
+        stored = _env_file_values(Path(env_file) if env_file else PROJECT_ENV)
+        api_key = os.environ.get("LLM_API_KEY") or stored.get("LLM_API_KEY")
+        try:
+            gemini = urlsplit(base_url).hostname == GEMINI_HOST
+        except ValueError:
+            gemini = False
+        if gemini:
+            api_key = api_key or os.environ.get("GEMINI_API_KEY") or stored.get("GEMINI_API_KEY")
+            if not api_key:
+                raise ValueError("Set GEMINI_API_KEY (or LLM_API_KEY) in the project .env file: "
+                                 "the agent asks Gemini.")
+        return cls(base_url=base_url, model=model, api_key=api_key or None,
+                   timeout_seconds=timeout_seconds)
 
 
 def _messages(

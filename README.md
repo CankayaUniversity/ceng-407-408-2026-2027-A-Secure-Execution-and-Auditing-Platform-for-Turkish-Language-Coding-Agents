@@ -15,16 +15,18 @@ python3.11 scripts/run_demo.py
 On Windows PowerShell, `python -X utf8 scripts/run_demo.py` runs the same standard-library
 launcher while Docker Desktop is in Linux container mode.
 
-The Supervisor always asks Gemini; there is no offline stand-in. Before the first run, copy
-`.env.example` to `.env` and add your key (`GEMINI_API_KEY`); without it the Gateway does not start.
-The key file is mounted read-only only into Gateway, is excluded from images/Git, and is not provided
-to Agent or Executor. This demo still uses a mock Agent and a fixed read-only task.
+The agent and the Supervisor always ask real models; there is no mock or offline mode. Before the first
+run, copy `.env.example` to `.env` and add your key (`GEMINI_API_KEY`); without it nothing starts. By
+default the agent uses Gemini's OpenAI-compatible endpoint with the same key (`LLM_BASE_URL`,
+`LLM_MODEL`, `LLM_API_KEY` select another service). The key file is mounted read-only into Gateway and
+Agent only, is excluded from images/Git, and is not provided to Executor. The Compose task is the fixed
+read-only README task.
 
-The Compose demo uses a mock Agent to read `README.md` from a sample workspace. It checks service health, verifies that the Executor rejects requests without a permit, and confirms that provenance records and consumed nonces survive a service restart. It also checks result redaction. Each run creates a fresh Compose project and removes its containers and volumes on success. Use `--keep` to retain the project for inspection.
+The Compose demo runs the real Agent on the task of reading `README.md` from a sample workspace. It checks service health, verifies that the Executor rejects requests without a permit, and confirms that provenance records and consumed nonces survive a service restart. It also checks result redaction. Each run creates a fresh Compose project and removes its containers and volumes on success. Use `--keep` to retain the project for inspection.
 
 ## Web interface (Turkish / English)
 
-`python -m ui` starts a local web page for tasks, live checks and human approval on the `version_8` lane. Both modes need `GEMINI_API_KEY`: the Supervisor is always the real model.
+`python -m ui` starts a local web page for tasks, live checks and human approval on the `version_8` lane. Both modes need `GEMINI_API_KEY`: the agent and the Supervisor are always real models.
 See [setup, live mode and limits](docs/web-ui.md).
 
 ## Local audit inspector
