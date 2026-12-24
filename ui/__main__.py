@@ -1,7 +1,10 @@
 """Start the web interface.
 
   python -m ui                                demo mode, no API key needed
-  python -m ui --workspace PATH               live mode: real agent model and Gemini Supervisor
+  python -m ui --live                         live mode on a copy of files you choose in the page
+  python -m ui --workspace PATH               live mode that changes the files in PATH
+
+Live mode uses a real agent model and the Gemini Supervisor; it needs GEMINI_API_KEY in .env.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m ui", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--live", action="store_true", help="Real models; choose the files in the page.")
     parser.add_argument("--workspace", type=Path, help="Project folder the agent may change.")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data/ui")
     parser.add_argument("--port", type=int, default=8080)
@@ -31,7 +35,7 @@ def main() -> None:
 
     try:
         app = create_ui(args.data_dir, workspace=args.workspace,
-                        models=live_models() if args.workspace else None)
+                        models=live_models() if args.live or args.workspace else None)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     url = f"http://127.0.0.1:{args.port}/?token={app.state.token}"

@@ -24,7 +24,7 @@ The Compose demo uses a mock Agent to read `README.md` from a sample workspace. 
 
 ## Web interface (Turkish / English)
 
-`python -m ui` starts a local web page for tasks, live checks and human approval on the `version_8` lane. Demo mode needs no API key.
+`python -m ui` starts a local web page for tasks, live checks and human approval on the `version_8` lane. Demo mode needs no API key. `python -m ui --live` runs a real agent on a copy of files you choose in the page.
 See [setup, live mode and limits](docs/web-ui.md).
 
 ## Local audit inspector

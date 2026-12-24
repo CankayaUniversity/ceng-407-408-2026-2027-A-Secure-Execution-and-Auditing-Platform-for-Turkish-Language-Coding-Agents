@@ -51,6 +51,9 @@
       <p id="error" class="error" role="alert" hidden></p>
       <div class="composer-wrap">
         <section id="prefs" class="card popup" hidden></section>
+        <input id="pick-files" type="file" multiple hidden>
+        <input id="pick-folder" type="file" webkitdirectory hidden>
+        <div id="chosen" class="card chosen" hidden></div>
         <form id="composer" class="card composer">
           <button id="prefs-btn" class="icon-btn" type="button" aria-expanded="false" aria-controls="prefs"><span data-icon="plus"></span></button>
           <textarea id="goal" rows="1" maxlength="4000" data-p="placeholder"></textarea>

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Your own files in the web interface
+
+- `python -m ui --live`: the **+** button chooses files or a folder, and the real agent
+  works on a copy of them. The originals do not change.
+- `GEMINI_API_KEY` in `.env` is enough; the agent then uses Gemini too.
+- A final answer from the agent model ended a live task as an unexpected error. It now
+  ends the task normally.
+- The change list shows the file as it was written, also when the Gateway put hidden
+  lines back.
+
 ### Scenarios in one directory
 
 - S31-S37, the web demo's steps and its sample project moved into `demo/scenarios/`.
