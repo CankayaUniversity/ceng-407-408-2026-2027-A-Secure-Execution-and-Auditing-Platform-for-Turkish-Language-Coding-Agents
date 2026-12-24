@@ -15,16 +15,16 @@ python3.11 scripts/run_demo.py
 On Windows PowerShell, `python -X utf8 scripts/run_demo.py` runs the same standard-library
 launcher while Docker Desktop is in Linux container mode.
 
-For a real Gemini Supervisor, copy `.env.example` to `.env`, add your local key,
-and use `python -X utf8 scripts/run_demo.py --gemini`. The key file is mounted read-only
-only into Gateway, is excluded from images/Git, and is not provided to Agent or
-Executor. This demo still uses a mock Agent and a fixed read-only task.
+The Supervisor always asks Gemini; there is no offline stand-in. Before the first run, copy
+`.env.example` to `.env` and add your key (`GEMINI_API_KEY`); without it the Gateway does not start.
+The key file is mounted read-only only into Gateway, is excluded from images/Git, and is not provided
+to Agent or Executor. This demo still uses a mock Agent and a fixed read-only task.
 
 The Compose demo uses a mock Agent to read `README.md` from a sample workspace. It checks service health, verifies that the Executor rejects requests without a permit, and confirms that provenance records and consumed nonces survive a service restart. It also checks result redaction. Each run creates a fresh Compose project and removes its containers and volumes on success. Use `--keep` to retain the project for inspection.
 
 ## Web interface (Turkish / English)
 
-`python -m ui` starts a local web page for tasks, live checks and human approval on the `version_8` lane. Demo mode needs no API key.
+`python -m ui` starts a local web page for tasks, live checks and human approval on the `version_8` lane. Both modes need `GEMINI_API_KEY`: the Supervisor is always the real model.
 See [setup, live mode and limits](docs/web-ui.md).
 
 ## Local audit inspector

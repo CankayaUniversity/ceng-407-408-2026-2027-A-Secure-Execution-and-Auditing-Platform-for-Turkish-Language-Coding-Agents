@@ -71,6 +71,20 @@ def signed_demo(tmp_path, monkeypatch, permit_material):
     monkeypatch.setenv("EXECUTOR_WORKSPACE", str(workspace))
     monkeypatch.setenv("EXECUTOR_NONCE_DB", str(tmp_path / "executor-nonce.db"))
     monkeypatch.setenv("AUDIT_DB_PATH", str(tmp_path / "audit.db"))
+    # The Gateway always asks Gemini; here a stand-in model agrees with the README read.
+    from secure_agent.security import gemini_client
+
+    class FakeGemini:
+        def __init__(self, **kwargs):
+            pass
+
+        def complete(self, **kwargs):
+            return '{"verdict": "ALIGNED", "reason": "README okuma görevin parçası."}'
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(gemini_client, "GeminiClient", FakeGemini)
     call = parse_tool_call({
         "request_id": "readme-request",
         "task_id": "task-demo-001",

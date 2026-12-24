@@ -212,13 +212,11 @@ def require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
-def run_demo(*, keep: bool, gemini: bool = False) -> None:
+def run_demo(*, keep: bool) -> None:
     project = "secure-demo-" + uuid4().hex[:10]
     prefix = [
         "docker", "compose", "--file", str(ROOT / "docker-compose.yml"),
     ]
-    if gemini:
-        prefix.extend(["--file", str(ROOT / "docker-compose.gemini.yml")])
     prefix.extend(["--project-name", project, "--profile", "demo"])
     environment = {**os.environ, "DEMO_GATEWAY_PORT": "0"}
 
@@ -302,7 +300,6 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--keep", action="store_true", help="Keep the isolated demo project.")
-    parser.add_argument("--gemini", action="store_true", help="Use the real Gemini Supervisor with a local .env secret.")
     parser.add_argument("--init-keys", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--rotate-policy", action="store_true",
                         help="Activate a new policy generation; use with --init-keys while services are stopped.")
@@ -316,7 +313,7 @@ def main() -> None:
         if args.rotate_policy:
             parser.error("--rotate-policy requires --init-keys and stopped services.")
         try:
-            run_demo(keep=args.keep, gemini=args.gemini)
+            run_demo(keep=args.keep)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as error:
             raise SystemExit(str(error)) from None
 

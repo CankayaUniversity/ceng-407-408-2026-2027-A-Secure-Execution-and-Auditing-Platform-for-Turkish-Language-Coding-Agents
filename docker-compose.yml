@@ -23,6 +23,13 @@ services:
       GATEWAY_VERSION: ${GATEWAY_VERSION:-}
       # TASKS_FILE_ENABLE=1 turns on the task file below; without it the fixed README demo task is served.
       TASKS_FILE: ${TASKS_FILE_ENABLE:+/app/configs/tasks.yaml}
+      # The Supervisor always asks Gemini. Only the Gateway gets the key, as a read-only secret file
+      # (GEMINI_ENV_FILE on the host, default .env). Without a key the Gateway does not start.
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      GEMINI_ENV_FILE: /run/secrets/gemini.env
+    secrets:
+      - source: gemini_configuration
+        target: gemini.env
     # Only the audit, graph and approval databases are written, on the audit_data volume.
     read_only: true
     tmpfs:
@@ -166,6 +173,10 @@ services:
       - executor_internal
 
     restart: "no"
+
+secrets:
+  gemini_configuration:
+    file: ${GEMINI_ENV_FILE:-.env}
 
 networks:
   agent_gateway:

@@ -10,13 +10,13 @@ python3.11 -m venv .venv
 .venv/bin/python -m ui
 ```
 
-Python 3.11 or newer is required.
+Python 3.11 or newer is required. Both modes need `GEMINI_API_KEY` (environment or `.env`); without it the page does not start.
 
 Open the link printed in the terminal. The link holds a random token, so the page does not work without it. Change the language and theme under **Ayarlar / Settings**.
 
 | Mode | Command | Agent and Supervisor model | Files |
 | --- | --- | --- | --- |
-| Demo | `python -m ui` | Scripted, offline. The Supervisor is the Gateway's demo fixture (`gateway/demo_supervisor.py`); it keeps lines the Detector only marked and is unsure about code that starts a shell. | A fresh copy of `demo/ui_project` for every task |
+| Demo | `python -m ui` | The agent plays a scenario file from `demo/scenarios/ui/`. The Supervisor is the real `Supervisor` with Gemini from `GEMINI_API_KEY` (second opinion on). | A fresh copy of `demo/ui_project` for every task |
 | Live | `python -m ui --workspace PATH` | The agent model from `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`, and the real `Supervisor` with Gemini from `GEMINI_API_KEY` | **The real folder is changed** |
 
 In both modes Policy (Casbin, critical files, your locks), the Graph Inspector, Masking, the `TurkishDetector`, the Gate rules of `version_8`, the approval store, the signed permit with decision evidence and the Executor (strict mode) are the project's real code.
@@ -31,7 +31,7 @@ Without them the test step ends with "Execution failed." and nothing runs.
 
 ## Scenarios
 
-The demo scenarios are files in `demo/scenarios/ui/`, not code: each JSON file gives the task text, the project folder, the agent's calls in order and, optionally, the Supervisor's answer for a step (for example the answer a real model gave when the scenario was measured). The page lists them on the empty screen; picking one fills in its task text. `ui/scenarios.py` reads and checks the files at start. In live mode only the task text is used. See [the format](../demo/scenarios/ui/README.md).
+The demo scenarios are files in `demo/scenarios/ui/`, not code: each JSON file gives the task text, the project folder and the agent's calls in order. The Supervisor is always the real model. The page lists them on the empty screen; picking one fills in its task text. `ui/scenarios.py` reads and checks the files at start. In live mode only the task text is used. See [the format](../demo/scenarios/ui/README.md).
 
 ## FAQ and glossary
 

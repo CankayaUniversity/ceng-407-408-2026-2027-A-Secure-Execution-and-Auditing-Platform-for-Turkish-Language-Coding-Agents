@@ -32,17 +32,14 @@ python3.11 scripts/run_demo.py
 
 The runner creates a uniquely named `secure-demo-...` Compose project with fresh named volumes. Docker assigns an available loopback port to the Gateway. A successful run exits with status 0 and prints the following status messages in Turkish.
 
-### Optional real Gemini Supervisor
+### Gemini Supervisor (required)
 
-The default uses the fixed `ReadmeDemoSupervisor` for an offline, repeatable
-deployment check. To use the existing real Gemini adapter with the same remote
-Executor, prepare a local `.env` from `.env.example`, then run:
+The Supervisor always asks Gemini over the API; the fixed `ReadmeDemoSupervisor` and the
+`SUPERVISOR_PROVIDER=fixture` choice were removed, and `docker-compose.gemini.yml` is now part of
+`docker-compose.yml`. Prepare a local `.env` from `.env.example` with `GEMINI_API_KEY` before
+`docker compose up` or `python scripts/run_demo.py`.
 
-```bash
-python scripts/run_demo.py --gemini
-```
-
-This adds `docker-compose.gemini.yml`. Only Gateway receives the read-only
+Only Gateway receives the read-only
 `/run/secrets/gemini.env` mount. The other two services receive no API key. Set
 `GEMINI_ENV_FILE` to another host file path if needed, or `GEMINI_MODEL` to an
 explicit available model; default is `gemini-3.1-flash-lite`. Missing credentials

@@ -1,7 +1,9 @@
 """Start the web interface.
 
-  python -m ui                                demo mode, no API key needed
+  python -m ui                                demo mode: scenario files play the agent, Gemini is the Supervisor
   python -m ui --workspace PATH               live mode: real agent model and Gemini Supervisor
+
+Both modes need GEMINI_API_KEY (environment or the project's .env); without it the page does not start.
 """
 
 from __future__ import annotations
@@ -27,11 +29,12 @@ def main() -> None:
 
     import uvicorn
 
-    from ui.server import create_ui, live_models
+    from ui.server import create_ui, gemini_client, live_models
 
     try:
-        app = create_ui(args.data_dir, workspace=args.workspace,
-                        models=live_models() if args.workspace else None)
+        client = gemini_client()
+        app = create_ui(args.data_dir, workspace=args.workspace, supervisor_client=client,
+                        models=live_models(client) if args.workspace else None)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     url = f"http://127.0.0.1:{args.port}/?token={app.state.token}"

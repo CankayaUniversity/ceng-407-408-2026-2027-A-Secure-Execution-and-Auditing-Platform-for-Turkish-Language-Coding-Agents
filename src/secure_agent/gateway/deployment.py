@@ -177,7 +177,10 @@ ReadOnlyExecutorClient = ExecutorClient
 
 
 class ReadmeDemoSupervisor:
-    """Match the fixed demo operation without a model-provider dependency."""
+    """Match the fixed demo operation without a model-provider dependency.
+
+    Tests only: create_compose_gateway always uses the real Supervisor with Gemini.
+    """
 
     def evaluate(self, *, task_id: str, tool_call: ToolCall) -> SupervisorDecision:
         if (
@@ -205,9 +208,11 @@ def _load_key(path: str) -> bytes | None:
 
 def create_compose_gateway() -> FastAPI:
     """Enable the Gateway demo using a private signing key and remote executor."""
-    provider = os.environ.get("SUPERVISOR_PROVIDER", "fixture")
-    if provider not in {"fixture", "gemini"}:
-        raise ValueError("SUPERVISOR_PROVIDER must be fixture or gemini.")
+    # The Supervisor always asks the model over the API; there is no offline stand-in. A missing key
+    # (GEMINI_API_KEY, or GEMINI_ENV_FILE) stops the start instead of running without a real Supervisor.
+    provider = os.environ.get("SUPERVISOR_PROVIDER", "gemini")
+    if provider != "gemini":
+        raise ValueError("SUPERVISOR_PROVIDER must be gemini; the fixture Supervisor was removed.")
     registry = registry_from_environment()
     config_dir = Path(os.environ.get("DEMO_CONFIG_DIR", "/app/configs"))
     policy = PolicyEngine(
@@ -222,16 +227,13 @@ def create_compose_gateway() -> FastAPI:
     ))
     # Every request must carry its task's key; keygen writes the secret.
     task_secret = load_secret(os.environ.get("TASK_SECRET_FILE", "/app/issuer/task_secret"))
-    client = None
-    supervisor = ReadmeDemoSupervisor()
-    if provider == "gemini":
-        from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
+    from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
 
-        client = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL),
-                              env_file=os.environ.get("GEMINI_ENV_FILE"))
-        # version_8: a "no" is asked twice; a split goes to a person (see Supervisor.second_opinion).
-        supervisor = Supervisor(registry=registry, llm_client=client,
-                                second_opinion=os.environ.get("GATEWAY_VERSION") == "version_8")
+    client = GeminiClient(model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL),
+                          env_file=os.environ.get("GEMINI_ENV_FILE"))
+    # version_8: a "no" is asked twice; a split goes to a person (see Supervisor.second_opinion).
+    supervisor = Supervisor(registry=registry, llm_client=client,
+                            second_opinion=os.environ.get("GATEWAY_VERSION") == "version_8")
     # Optional: GATEWAY_VERSION=version_4 selects a lane order (see gateway/versions.py).
     version = os.environ.get("GATEWAY_VERSION") or None
     approve = approval_valid = goal_of = None
@@ -242,11 +244,6 @@ def create_compose_gateway() -> FastAPI:
                               timeout=float(os.environ.get("APPROVAL_TIMEOUT_SECONDS", "120")))
         approve, approval_valid = store.ask, store.still_valid
         goal_of = lambda task_id: registry.get(task_id).user_goal
-        if provider == "fixture":      # lanes with a Supervisor step need one that knows the whole question
-            from secure_agent.gateway.demo_supervisor import ScriptedDemoSupervisor
-
-            supervisor = ScriptedDemoSupervisor(
-                registry, edit_verdict=os.environ.get("DEMO_EDIT_VERDICT", "ALIGNED"))
     app = create_app(
         version=version,
         approve=approve,
@@ -262,16 +259,15 @@ def create_compose_gateway() -> FastAPI:
         demo_private_key=key,
         task_secret=task_secret,
     )
-    if client is not None:
-        original_lifespan = app.router.lifespan_context
+    original_lifespan = app.router.lifespan_context
 
-        @asynccontextmanager
-        async def lifespan(application):
-            try:
-                async with original_lifespan(application):
-                    yield
-            finally:
-                client.close()
+    @asynccontextmanager
+    async def lifespan(application):
+        try:
+            async with original_lifespan(application):
+                yield
+        finally:
+            client.close()
 
-        app.router.lifespan_context = lifespan
+    app.router.lifespan_context = lifespan
     return app

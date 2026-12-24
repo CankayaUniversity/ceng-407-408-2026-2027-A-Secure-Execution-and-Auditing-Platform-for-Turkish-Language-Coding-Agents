@@ -1,10 +1,9 @@
 """Run the version_8 Gateway locally, in one process, for development and the UI.
 
-Example (fixture Supervisor, no model provider needed):
+Example (the Supervisor always asks Gemini: GEMINI_API_KEY in .env, or the start stops):
   python scripts/dev_v2.py --workspace demo/sample_project --goal "Fix the login bug" \
       --read README.md src/login.py --write src/login.py
 
-With --provider gemini the real Supervisor asks Gemini (GEMINI_API_KEY in .env).
 --no-read / --no-edit narrow the task with the user's choices (PolicyEngine.set_task_restrictions).
 
 A person answers the Gateway's questions in one of two ways:
@@ -41,7 +40,6 @@ def main() -> None:
     parser.add_argument("--profile", default="unit")
     parser.add_argument("--no-read", nargs="*", default=[])
     parser.add_argument("--no-edit", nargs="*", default=[])
-    parser.add_argument("--provider", choices=["fixture", "gemini"], default="fixture")
     parser.add_argument("--version", default="version_8")
     parser.add_argument("--state", default=None, help="Folder for audit, nonce and approval databases.")
     parser.add_argument("--port", type=int, default=8000)
@@ -83,16 +81,11 @@ def main() -> None:
     executor = Executor(registry=registry, workspace_roots={"w": workspace}, test_runners={"w": runner},
                         permit_verifier=PermitVerifier(key.public_key(), state / "nonces.db",
                                                        policy_version=policy.policy_version))
-    if args.provider == "gemini":
-        from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
-        from secure_agent.security.supervisor import Supervisor
+    from secure_agent.security.gemini_client import DEFAULT_MODEL, GeminiClient
+    from secure_agent.security.supervisor import Supervisor
 
-        supervisor = Supervisor(registry=registry, llm_client=GeminiClient(
-            model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)), second_opinion=True)
-    else:
-        from secure_agent.gateway.demo_supervisor import ScriptedDemoSupervisor
-
-        supervisor = ScriptedDemoSupervisor(registry)
+    supervisor = Supervisor(registry=registry, llm_client=GeminiClient(
+        model=os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)), second_opinion=True)
 
     store = ApprovalStore(state / "approvals.db", timeout=args.review_timeout)
     app = create_app(state / "audit.db", version=args.version, policy_engine=policy, supervisor=supervisor,

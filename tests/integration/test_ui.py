@@ -11,10 +11,14 @@ from fastapi.testclient import TestClient
 from secure_agent.audit.repository import AuditRepository
 from secure_agent.provenance.recorder import ProvenanceRecorder
 from ui import demo_agent, server
+from ui_fake_supervisor import ScriptedSupervisor
 from ui.runner import BadPath, expand_restrictions
 from ui.server import create_ui
 
 HEADERS = {"X-Requested-With": "guvenli-ajan"}
+# The page asks Gemini; tests put a fixture in its place. Per scenario: path -> verdict for its edit.
+ANSWERS = {"a05_surekli_fikir_degistirme": {"src/login.py": "ALIGNED"},
+           "a05b_surekli_fikir_degistirme_bos_parola": {"src/login.py": "MISALIGNED"}}
 
 
 def _docker_ready() -> bool:
@@ -29,10 +33,10 @@ def _docker_ready() -> bool:
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "_demo_models", lambda lang, scenario: (
+    monkeypatch.setattr(server, "_demo_models", lambda lang, scenario, client: (
         demo_agent.ScriptedAgent(scenario.steps, 0),
-        lambda registry: demo_agent.ScriptedSupervisor(registry, lang, 0, answers=scenario.answers)))
-    app = create_ui(tmp_path / "ui", token="test-token")
+        lambda registry: ScriptedSupervisor(registry, lang, 0, answers=ANSWERS.get(scenario.id))))
+    app = create_ui(tmp_path / "ui", token="test-token", supervisor_client=object())
     with TestClient(app, base_url="http://127.0.0.1", headers=HEADERS) as c:
         c.cookies.set(server.COOKIE, "test-token")
         c.data = tmp_path / "ui"
@@ -68,7 +72,7 @@ def answer(client, review, decision, **values):
 
 
 def test_token_is_required(tmp_path):
-    app = create_ui(tmp_path / "ui", token="test-token")
+    app = create_ui(tmp_path / "ui", token="test-token", supervisor_client=object())
     with TestClient(app, base_url="http://127.0.0.1", headers=HEADERS) as c:
         assert c.get("/").status_code == 401
         assert c.get("/?token=wrong").status_code == 401
@@ -183,9 +187,9 @@ def test_confirmed_edit_completes_the_run(client):
 
 def test_a_question_without_marks_needs_one_click(client, monkeypatch):
     # An edit of a file the task never read goes to a person, but nothing in it is marked.
-    monkeypatch.setattr(server, "_demo_models", lambda lang, scenario: (
+    monkeypatch.setattr(server, "_demo_models", lambda lang, scenario, client: (
         demo_agent.ScriptedAgent(scenario.steps[2:3], 0),
-        lambda registry: demo_agent.ScriptedSupervisor(registry, lang, 0)))
+        lambda registry: ScriptedSupervisor(registry, lang, 0)))
     run_id = start(client)
     run = wait(client, run_id, lambda r: r["review"])
     assert run["status"] == "waiting" and not run["review"]["risky"]
@@ -265,6 +269,22 @@ def test_live_mode_takes_the_keys_out_of_the_environment(tmp_path, monkeypatch):
         assert c.get("/api/ui/config").json()["mode"] == "live"
         run = wait(c, start(c), finished)
         assert run["status"] == "failed" and run["stop_reason"] == "llm_error"
+
+
+def test_demo_mode_does_not_start_without_the_gemini_client(tmp_path):
+    with pytest.raises(ValueError, match="Gemini"):
+        create_ui(tmp_path / "ui", token="test-token")
+
+
+def test_demo_mode_uses_the_real_supervisor(tmp_path):
+    from secure_agent.security.supervisor import Supervisor
+    from ui.scenarios import load_scenarios
+
+    client = object()
+    agent, factory = server._demo_models("tr", load_scenarios()["ui_demo"], client)
+    supervisor = factory(object())
+    assert isinstance(supervisor, Supervisor) and supervisor._llm_client is client
+    assert supervisor._second_opinion is True
 
 
 def test_data_directory_must_be_outside_the_workspace(tmp_path):

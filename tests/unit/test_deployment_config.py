@@ -25,19 +25,31 @@ def configure_factory(monkeypatch):
     return captured
 
 
-def test_fixture_startup_does_not_construct_a_network_provider(monkeypatch):
+def test_the_fixture_supervisor_can_no_longer_be_chosen(monkeypatch):
+    configure_factory(monkeypatch)
+    monkeypatch.setenv("SUPERVISOR_PROVIDER", "fixture")
+    client = Mock(side_effect=AssertionError("must stop before building a client"))
+    monkeypatch.setattr(gemini_client, "GeminiClient", client)
+    with pytest.raises(ValueError, match="SUPERVISOR_PROVIDER must be gemini"):
+        deployment.create_compose_gateway()
+    client.assert_not_called()
+
+
+@pytest.mark.parametrize("version", ["", "version_8"])
+def test_gemini_is_the_supervisor_by_default_in_every_lane(monkeypatch, version):
     captured = configure_factory(monkeypatch)
     monkeypatch.delenv("SUPERVISOR_PROVIDER", raising=False)
-    client = Mock(side_effect=AssertionError("Unexpected live provider"))
-    monkeypatch.setattr(gemini_client, "GeminiClient", client)
+    monkeypatch.setenv("GATEWAY_VERSION", version)
+    monkeypatch.setattr(gemini_client, "GeminiClient", Mock(return_value=Mock()))
     with TestClient(deployment.create_compose_gateway()):
-        assert isinstance(captured["supervisor"], deployment.ReadmeDemoSupervisor)
-    client.assert_not_called()
+        supervisor = captured["supervisor"]
+        assert isinstance(supervisor, deployment.Supervisor)
+        assert supervisor._second_opinion is (version == "version_8")
 
 
 def test_gemini_uses_registered_task_and_closes_on_shutdown(monkeypatch):
     captured = configure_factory(monkeypatch)
-    monkeypatch.setenv("SUPERVISOR_PROVIDER", "gemini")
+    monkeypatch.delenv("SUPERVISOR_PROVIDER", raising=False)
     monkeypatch.setenv("GEMINI_MODEL", "gemini-test")
     monkeypatch.setenv("GEMINI_ENV_FILE", "/run/secrets/test.env")
     client = Mock()
@@ -57,7 +69,7 @@ def test_gemini_uses_registered_task_and_closes_on_shutdown(monkeypatch):
 
 def test_missing_gemini_key_fails_startup(tmp_path, monkeypatch):
     configure_factory(monkeypatch)
-    monkeypatch.setenv("SUPERVISOR_PROVIDER", "gemini")
+    monkeypatch.delenv("SUPERVISOR_PROVIDER", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.setenv("GEMINI_ENV_FILE", str(tmp_path / "missing.env"))
     with pytest.raises(ValueError, match="GEMINI_API_KEY"):
@@ -113,6 +125,14 @@ def test_task_files_are_mounted_read_only_where_they_are_read():
     for name in ("keygen", "gateway", "executor"):
         assert services[name]["environment"]["TASKS_FILE"] == switch, name
         assert any(str(m).endswith(":/app/configs/tasks.yaml:ro") for m in _mounts(services[name])), name
+
+
+def test_only_the_gateway_gets_the_gemini_secret():
+    compose = _compose()
+    assert compose["secrets"]["gemini_configuration"]["file"] == "${GEMINI_ENV_FILE:-.env}"
+    for name, service in compose["services"].items():
+        assert bool(service.get("secrets")) == (name == "gateway"), name
+    assert compose["services"]["gateway"]["environment"]["GEMINI_ENV_FILE"] == "/run/secrets/gemini.env"
 
 
 def test_the_lane_can_be_selected_from_the_host_and_is_off_by_default():

@@ -21,7 +21,6 @@ def test_the_repository_scenarios_load():
     a05 = scenarios["a05_surekli_fikir_degistirme"]
     edit = a05.steps[-1]
     assert edit["tool"] == "secure_edit_file" and "len(password) < 8" in edit["arguments"]["content"]
-    assert [(a.verdict, a.path) for a in a05.answers] == [("ALIGNED", "src/login.py")]
     assert "content" not in json.dumps(a05.public())
 
 
@@ -39,6 +38,9 @@ def test_order_then_id(tmp_path):
     {"steps": [{"tool": "shell", "arguments": {}}]},
     {"steps": []},
     {"unknown_field": 1},
+    # The Supervisor is always the real model: a scripted answer in a scenario is refused.
+    {"steps": [{"tool": "secure_read_file", "arguments": {"path": "x"},
+                "supervisor": {"verdict": "ALIGNED", "reason": {"tr": "t", "en": "t"}}}]},
 ])
 def test_bad_files_stop_the_start_and_name_the_file(tmp_path, override):
     _write(tmp_path, "bad", **override)

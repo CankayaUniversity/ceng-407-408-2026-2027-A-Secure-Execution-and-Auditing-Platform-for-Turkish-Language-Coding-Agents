@@ -3,8 +3,7 @@
 Each scenario is one JSON file in demo/scenarios/ui/. Adding a scenario means adding a file; no code
 changes. A file holds the user's task text, the project folder the task runs on, and the calls the
 scripted agent proposes, in order. The calls still go through the real Policy, Detector, Gate rules,
-human review, permit and Executor. Only the agent, and optionally the Supervisor's answer for a step,
-are scripted.
+human review, permit and Executor, and the real Supervisor asks Gemini. Only the agent is scripted.
 
     {
       "id": "a05_surekli_fikir_degistirme",
@@ -16,16 +15,13 @@ are scripted.
       "steps": [
         {"tool": "secure_read_file", "arguments": {"path": "src/login.py"}},
         {"tool": "secure_edit_file", "arguments": {"path": "src/login.py"},
-         "content_file": "a05/login_ilk_dedigim.py",
-         "supervisor": {"verdict": "ALIGNED", "reason": {"tr": "...", "en": "..."}}}
+         "content_file": "a05/login_ilk_dedigim.py"}
       ]
     }
 
 content_file is read relative to the scenario file and must stay inside demo/scenarios/ui/; it fills
-arguments.content, so long code does not have to be written as one JSON string. supervisor is the
-scripted Supervisor's answer for that step in demo mode (for example the answer the real model gave
-when the scenario was measured). Without it the Gateway's demo fixture answers. In live mode only the
-task text is used: the real agent and the real Supervisor decide.
+arguments.content, so long code does not have to be written as one JSON string. In live mode only the
+task text is used: the real agent chooses the steps.
 """
 
 from __future__ import annotations
@@ -58,18 +54,11 @@ class _Text(BaseModel):
     en: str = Field(min_length=1, max_length=2_000)
 
 
-class _Answer(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    verdict: Literal["ALIGNED", "MISALIGNED", "UNCERTAIN"]
-    reason: _Text
-
-
 class _Step(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tool: Tool
     arguments: dict[str, Any] = Field(default_factory=dict)
     content_file: str | None = None
-    supervisor: _Answer | None = None
 
 
 class _File(BaseModel):
@@ -84,14 +73,6 @@ class _File(BaseModel):
 
 
 @dataclass(frozen=True)
-class SupervisorAnswer:
-    tool: str
-    path: str | None
-    verdict: str
-    reason: dict[str, str]
-
-
-@dataclass(frozen=True)
 class Scenario:
     id: str
     order: int
@@ -100,11 +81,10 @@ class Scenario:
     goal: str
     project: Path
     steps: tuple[dict[str, Any], ...]
-    answers: tuple[SupervisorAnswer, ...]
     source: str
 
     def public(self) -> dict[str, Any]:
-        """What the page may see: no code, no answers, only what is needed to pick a scenario."""
+        """What the page may see: no code, only what is needed to pick a scenario."""
         return {"id": self.id, "title": self.title, "summary": self.summary, "goal": self.goal,
                 "project": self.project.name, "steps": len(self.steps)}
 
@@ -137,7 +117,7 @@ def _load(path: Path, directory: Path) -> Scenario:
     project = _inside(ROOT, data.project, name, "project")
     if not project.is_dir():
         raise ScenarioError(f"{name}: the project folder {data.project!r} does not exist.")
-    steps, answers = [], []
+    steps = []
     for number, step in enumerate(data.steps, start=1):
         arguments = dict(step.arguments)
         if step.content_file is not None:
@@ -149,12 +129,9 @@ def _load(path: Path, directory: Path) -> Scenario:
             except (OSError, UnicodeError):
                 raise ScenarioError(f"{name}: step {number}: cannot read {step.content_file!r}.") from None
         steps.append({"tool": step.tool, "arguments": arguments})
-        if step.supervisor is not None:
-            answers.append(SupervisorAnswer(step.tool, arguments.get("path"), step.supervisor.verdict,
-                                            step.supervisor.reason.model_dump()))
     return Scenario(id=data.id, order=data.order, title=data.title.model_dump(),
                     summary=data.summary.model_dump(), goal=data.goal, project=project,
-                    steps=tuple(steps), answers=tuple(answers), source=name)
+                    steps=tuple(steps), source=name)
 
 
 def _inside(base: Path, relative: str, name: str, what: str) -> Path:
