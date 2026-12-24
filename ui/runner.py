@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import fnmatch
 import os
-import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -58,9 +57,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_STEPS = 25
 MAX_DENIED_IN_A_ROW = 3
 MAX_FILES = 5_000
-# Fixed text for the agent only. File names are not in it: they come from outside.
-CHOSEN_FILES_NOTE = ("\n\n(The user chose files for this task in the interface. "
-                     "They are in the workspace; list '.' to see them.)")
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
 _PATH = TypeAdapter(WorkspacePath)
 
@@ -201,7 +197,6 @@ class Run:
     status: str = "running"  # running | waiting | completed | partial | failed | stopped
     stop_reason: str | None = None
     final_text: str | None = None
-    copy_path: str | None = None  # where the copy of the user's chosen files is
     duration: float | None = None
     steps: list[dict[str, Any]] = field(default_factory=list)
     changes: list[dict[str, Any]] = field(default_factory=list)
@@ -221,12 +216,11 @@ class TaskRunner:
         agent: Any, supervisor: Callable[[TaskRegistry], Any], detector: Any, mode: str,
         lang: str = "tr",
         no_edit: Iterable[str] = (), no_read: Iterable[str] = (), allow_tests: bool = True,
-        review_timeout: float = 120.0, copy_path: str | None = None,
-        on_finish: Callable[[Run], None] | None = None,
+        review_timeout: float = 120.0, on_finish: Callable[[Run], None] | None = None,
     ) -> None:
         run_id = uuid4().hex
         self.run = Run(run_id=run_id, goal=goal, workspace_name=workspace_name, mode=mode,
-                       lang=lang, created_at=time.time(), copy_path=copy_path)
+                       lang=lang, created_at=time.time())
         self._lock = threading.RLock()
         self._started = time.monotonic()
         self.approval_timeout = review_timeout
@@ -427,10 +421,8 @@ class TaskRunner:
             reason = self._loop()
         except LLMTimeout:
             reason = "llm_timeout"
-        except LLMError as error:
+        except LLMError:
             reason = "llm_error"
-            # The page has one text for every cause; the terminal gets the HTTP status.
-            print(f"Agent model: {error}", file=sys.stderr, flush=True)
         except Exception:
             reason = "internal_error"
         finally:
@@ -440,16 +432,15 @@ class TaskRunner:
         calls: list[Any] = []
         results: list[ToolResult] = []
         denied = 0
-        goal = self.run.goal + (CHOSEN_FILES_NOTE if self.run.copy_path else "")
         for _ in range(MAX_STEPS):
             if self._stop.is_set():
                 return "stopped"
             proposal = self._agent.propose(
-                user_goal=goal, tool_schemas=get_tool_schemas(),
+                user_goal=self.run.goal, tool_schemas=get_tool_schemas(),
                 history=tuple(calls), tool_results=tuple(results))
             if self._stop.is_set():
                 return "stopped"
-            if proposal is None or isinstance(proposal, str):  # a string is the final answer
+            if proposal is None:
                 return "model_finished"
             call = make_tool_call(proposal, task_id=self.run.run_id)
             calls.append(call)
@@ -494,11 +485,7 @@ class TaskRunner:
             self._close(step, "error", reason_code="GATEWAY_ERROR")
             return None
         if result.status == "success" and kind == "EDIT":
-            # The Gateway may have put hidden lines back, so show the file as it was written.
-            try:
-                new = self._files.read_file(target)
-            except (OSError, ValueError):
-                new = call.arguments.content
+            new = call.arguments.content
             added, removed = count_changes(self._current[target], new)
             step["diff"] = {"path": target, "added": added, "removed": removed,
                             "rows": diff_rows(self._current[target], new)}
