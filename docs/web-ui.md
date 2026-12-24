@@ -27,7 +27,7 @@ Open the link printed in the terminal. The link holds a random token, so the pag
 3. Press **+**, then **Dosya seç / Choose files** or **Klasör seç / Choose a folder**.
 4. Write a task and send it.
 
-With only `GEMINI_API_KEY` the agent uses Gemini too, through its OpenAI-compatible address, with `LLM_MODEL` or else the Supervisor's model. Set `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY` to use another agent model, for example a local one. Values come from the environment first, then from `.env`. If the agent model fails, the terminal shows the HTTP status.
+With only `GEMINI_API_KEY` the agent uses Gemini too, through its OpenAI-compatible address, with `LLM_MODEL` or else the Supervisor's model. Set `LLM_BASE_URL`, `LLM_MODEL` and `LLM_API_KEY` to use another agent model, for example a local one. Values come from the environment first, then from `.env`. If the agent model does not answer in 30 seconds (`LLM_TIMEOUT_SECONDS`), the page asks it again, at most twice. If it fails, the terminal shows the HTTP status.
 
 - The browser sends file names and text to the local server, never a path. Every task gets a new copy in `data/ui/files`; the page shows where. Copies stay there until you delete them.
 - UTF-8 text files only, at most 300 files, 1 MB per file and 10 MB in total. `.env*` and `.git` are never copied; `node_modules`, `.venv` and caches are skipped.

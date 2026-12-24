@@ -1,9 +1,12 @@
 """Web interface: session, review rules and the demo scenario through the real pipeline."""
 
+import json
 import shutil
 import sqlite3
 import subprocess
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from fastapi.testclient import TestClient
@@ -356,6 +359,44 @@ def test_one_gemini_key_is_enough_for_live_mode(tmp_path, monkeypatch):
     # The Gemini key is not sent to another agent service.
     other = model_settings(monkeypatch, env_file, LLM_BASE_URL="http://127.0.0.1:9/v1", LLM_MODEL="m")
     assert (other.model, other.api_key) == ("m", None)
+
+
+@pytest.mark.parametrize("silent, reason", [(2, "model_finished"), (3, "llm_timeout")])
+def test_an_unanswered_model_request_is_asked_again(tmp_path, monkeypatch, silent, reason):
+    asked = []
+
+    class Model(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            asked.append(1)
+            if len(asked) <= silent:
+                time.sleep(0.6)      # longer than the client waits
+                return
+            body = json.dumps({"choices": [{"finish_reason": "stop", "message": {
+                "role": "assistant", "content": "Bitti."}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    monkeypatch.setattr(server, "ENV_FILE", tmp_path / "none")
+    for name, value in {"LLM_BASE_URL": f"http://127.0.0.1:{http.server_port}/v1", "LLM_MODEL": "m",
+                        "LLM_API_KEY": "", "GEMINI_API_KEY": "k", "LLM_TIMEOUT_SECONDS": "0.2"}.items():
+        monkeypatch.setenv(name, value)
+    app = create_ui(tmp_path / "ui", models=server.live_models(), token="test-token")
+    try:
+        with TestClient(app, base_url="http://127.0.0.1", headers=HEADERS) as c:
+            c.cookies.set(server.COOKIE, "test-token")
+            run = wait(c, start(c, files=[{"path": "a.txt", "content": "x"}]), finished)
+    finally:
+        http.shutdown()
+        http.server_close()
+    assert run["stop_reason"] == reason and len(asked) == 3
 
 
 def test_live_mode_takes_the_keys_out_of_the_environment(tmp_path, monkeypatch):
