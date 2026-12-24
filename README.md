@@ -22,6 +22,11 @@ Executor. This demo still uses a mock Agent and a fixed read-only task.
 
 The Compose demo uses a mock Agent to read `README.md` from a sample workspace. It checks service health, verifies that the Executor rejects requests without a permit, and confirms that provenance records and consumed nonces survive a service restart. It also checks result redaction. Each run creates a fresh Compose project and removes its containers and volumes on success. Use `--keep` to retain the project for inspection.
 
+## Web interface (Turkish / English)
+
+`python -m ui` starts a local web page for tasks, live checks and human approval on the `version_8` lane. Demo mode needs no API key.
+See [setup, live mode and limits](docs/web-ui.md).
+
 ## Local audit inspector
 
 Read existing audit and provenance records in a separate, read-only Turkish inspection screen.

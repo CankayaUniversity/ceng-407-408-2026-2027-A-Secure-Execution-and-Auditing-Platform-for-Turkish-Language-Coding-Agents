@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Güvenli Ajan</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/i18n.js" defer></script>
+  <script src="/assets/faq.js" defer></script>
+  <script src="/assets/base.js" defer></script>
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <aside id="sidebar" class="sidebar">
+      <header class="card brand">
+        <span class="logo" aria-hidden="true">G</span>
+        <div><h1 data-t="appName"></h1><p data-t="tagline"></p></div>
+      </header>
+      <section class="card">
+        <h2 data-t="workspace"></h2>
+        <div class="box folder"><span data-icon="folder"></span><div><div id="ws-name"></div><small id="ws-path"></small></div></div>
+        <div class="box clock"><span id="clock-label"></span><b id="clock">00:00</b></div>
+      </section>
+      <section class="card chats">
+        <h2 data-t="chats"></h2>
+        <nav id="chat-list"></nav>
+        <button id="new-chat" class="dashed" type="button" data-t="newChat"></button>
+      </section>
+      <button id="faq-btn" class="card settings-btn" type="button"><span data-icon="help"></span><span data-t="faq"></span></button>
+      <div class="settings-wrap">
+        <section id="settings" class="card popup" hidden>
+          <h3 data-t="settings"></h3><p class="muted" data-t="settingsHint"></p>
+          <div class="row"><span data-t="theme"></span><div class="segment" id="theme-seg"></div></div>
+          <div class="row"><span data-t="language"></span><div class="segment" id="lang-seg"></div></div>
+          <div class="row"><label for="timeout"><span data-t="reviewTime"></span><small data-t="reviewTimeHint"></small></label><select id="timeout"></select></div>
+          <div class="row"><label for="details"><span data-t="showChecks"></span><small data-t="showChecksHint"></small></label><input id="details" type="checkbox" class="switch" role="switch"></div>
+          <div class="row"><label for="sound"><span data-t="sound"></span><small data-t="soundHint"></small></label><input id="sound" type="checkbox" class="switch" role="switch"></div>
+        </section>
+        <button id="settings-btn" class="card settings-btn" type="button" aria-expanded="false" aria-controls="settings"><span data-icon="gear"></span><span data-t="settings"></span><span data-icon="chevron" class="push"></span></button>
+      </div>
+    </aside>
+    <main>
+      <div class="topbar">
+        <button id="menu" class="icon-btn" type="button" aria-expanded="false" aria-controls="sidebar"><span data-icon="menu"></span></button>
+        <div class="title"><b id="title"></b> <span id="title-ws" class="muted"></span></div>
+        <span id="mode" class="badge"></span>
+      </div>
+      <p id="live" class="sr-only" role="status"></p>
+      <section id="panel" class="card panel"></section>
+      <p id="error" class="error" role="alert" hidden></p>
+      <div class="composer-wrap">
+        <section id="prefs" class="card popup" hidden></section>
+        <div id="scenario-chip" class="scenario-chip" hidden></div>
+        <form id="composer" class="card composer">
+          <button id="prefs-btn" class="icon-btn" type="button" aria-expanded="false" aria-controls="prefs"><span data-icon="plus"></span></button>
+          <textarea id="goal" rows="1" maxlength="4000" data-p="placeholder"></textarea>
+          <button id="send" class="primary" type="submit" data-t="send"></button>
+        </form>
+      </div>
+    </main>
+  </div>
+  <dialog id="dialog"></dialog>
+</body>
+</html>
