@@ -17,6 +17,10 @@ function showError(error) {
   if (error) box.textContent = t(I18N.tr["err_" + error.code] ? "err_" + error.code : "err_other");
 }
 const taskName = (id) => state.goals[id] || (id ? id.slice(0, 8) : t("auditNoTask"));
+const isAnswer = (summary) => summary.request_id.startsWith("answer:");
+const title = (summary) => (isAnswer(summary) ? t("auditAnswer") : toolLabel(summary.tool));
+const targetName = (summary) => (summary.tool === "secure_run_tests" && summary.target ? t("t_profile", {p: summary.target})
+  : summary.target === "." ? t("auditRoot") : summary.target || "");
 const toolLabel = (tool) => (I18N[prefs.lang]["tool_" + tool] ? t("tool_" + tool) : tool || "—");
 
 /* ---- sidebar ---- */
@@ -30,15 +34,15 @@ function renderTasks() {
 function renderList() {
   const words = fold($("filter").value).split(/\s+/).filter(Boolean);
   const shown = state.items.filter((item) => {
-    const text = fold([item.request_id, item.target, toolLabel(item.tool), decisionWord(item.decision), taskName(item.task_id)].join(" "));
+    const text = fold([item.request_id, item.target, targetName(item), title(item), isAnswer(item) ? "" : decisionWord(item.decision), taskName(item.task_id)].join(" "));
     return words.every((w) => text.includes(w));
   });
   $("count").textContent = state.total ? `(${state.total})` : "";
   $("requests").replaceChildren(...(shown.length ? shown.map((item) => {
     const look = decisionLook(item.decision);
     return h("button", {type: "button", "aria-current": String(item.request_id === state.selected), onclick: () => select(item.request_id)},
-      h("span", {class: "req"}, h("span", {}, toolLabel(item.tool)), h("small", {}, item.target || "—")),
-      h("small", {class: look[1]}, decisionWord(item.decision)));
+      h("span", {class: "req"}, h("span", {}, title(item)), h("small", {}, targetName(item))),
+      !isAnswer(item) && h("small", {class: look[1]}, decisionWord(item.decision)));
   }) : [h("small", {}, t(state.items.length ? "faqEmpty" : "auditNoRecords"))]));
   const page = Math.floor(state.offset / LIMIT) + 1, pages = Math.max(1, Math.ceil(state.total / LIMIT));
   $("page").textContent = t("pageOf", {p: page, n: pages});
@@ -56,31 +60,75 @@ function renderDetail() {
   }
   const s = data.summary;
   const look = decisionLook(s.decision);
-  const stat = (value, label) => h("div", {}, h("b", {}, value), h("small", {}, label));
   const intact = data.integrity.status === "verified" && !data.integrity.request_affected;
-  const graph = data.graph || {status: "unavailable", nodes: [], edges: []};
+  // The final answer is a single record outside the lane; it has no request or decision to miss.
+  const issues = isAnswer(s) ? [] : data.issues;
   panel.replaceChildren(...[
-    h("div", {class: "head"}, h("h2", {}, t("auditRequest")),
-      h("div", {class: "head-actions"}, h("span", {class: "state " + look[1]}, decisionWord(s.decision)),
-        h("button", {class: "ghost", type: "button", onclick: download}, icon("download"), t("auditDownload")))),
-    h("p", {class: "goal"}, `${toolLabel(s.tool)} · ${s.target || "—"}`),
+    h("div", {class: "head record-head"}, h("h2", {}, title(s), targetName(s) && h("span", {}, targetName(s))),
+      h("button", {class: "ghost", type: "button", onclick: () => window.print()}, icon("download"), t("auditSave"))),
     h("p", {class: "muted"}, t("auditTaskLine", {g: taskName(s.task_id)})),
-    h("div", {class: "box stats"}, stat(decisionWord(s.decision), t("auditDecision")),
-      stat(s.result_status ? t("rs_" + s.result_status) : "—", t("auditResult")),
-      stat(String(s.event_count), t("auditEvents")), stat(new Date(s.first_at).toLocaleTimeString(prefs.lang), t("auditStarted"))),
-    s.reason_code && h("p", {}, h("b", {}, t("reasonLabel") + ": "), gloss(reason(s.reason_code))),
-    h("p", {class: "result " + (intact ? "" : "red")}, icon(intact ? "check" : "x"), h("span", {}, t(intact ? "auditIntact" : "auditBroken"))),
-    data.issues.length > 0 && h("div", {class: "note"}, icon("warn"), h("span", {}, data.issues.map((code) => t("is_" + code)).join(" "))),
-    h("section", {class: "box audit-block"}, h("h3", {}, t("auditTimeline")), eventList(data.events)),
-    h("section", {class: "box audit-block"}, h("h3", {}, gloss(t("auditGraph"))),
-      graph.status === "available" || graph.nodes.length
-        ? h("ul", {class: "graph"}, graph.edges.map((edge) => h("li", {},
-            h("span", {class: "pill"}, t("edge_" + edge.edge_type)),
-            h("span", {}, nodeName(graph, edge.source), " → ", nodeName(graph, edge.target)))))
-        : h("p", {class: "muted"}, t("graph_" + graph.status))),
-    h("details", {class: "box audit-block raw"}, h("summary", {}, t("auditIds")),
-      h("p", {}, h("small", {}, `request_id: ${s.request_id}`), h("small", {}, `task_id: ${s.task_id || "—"}`))),
+    !isAnswer(s) && h("p", {class: "verdict"}, h("b", {class: look[1]}, decisionWord(s.decision) + "."), s.reason_code && " " + reason(s.reason_code)),
+    !intact && h("p", {class: "result red"}, icon("x"), h("span", {}, t("auditBroken"))),
+    issues.length > 0 && h("div", {class: "note"}, icon("warn"), h("span", {}, issues.map((code) => t("is_" + code)).join(" "))),
+    h("p", {class: "record-when"}, new Date(s.first_at).toLocaleDateString(prefs.lang, {day: "numeric", month: "long", year: "numeric", weekday: "long"})),
+    record(data.events),
+    sources(data.graph),
+    h("div", {class: "record-foot"},
+      intact && h("p", {class: "c-green"}, icon("check"), t("auditIntact")),
+      h("small", {}, `request_id: ${s.request_id}`), h("small", {}, `task_id: ${s.task_id || "—"}`),
+      h("button", {class: "link", type: "button", onclick: download}, t("auditDownload"))),
   ].filter(Boolean));
+}
+
+/* ---- the record: one line per stored event, everything stored about it behind the line ---- */
+const time = (iso, options = {}) => new Date(iso).toLocaleTimeString(prefs.lang, {hourCycle: "h23", ...options});
+const PAUSE = 1;   // seconds; shorter gaps between two records are not worth a line
+function record(events) {
+  let before = null;
+  return h("ol", {class: "record"}, events.flatMap((e) => {
+    const [station, text, look, extra] = describeEvent(e);
+    const at = Date.parse(e.timestamp), gap = before === null ? 0 : (at - before) / 1000;
+    const sameSecond = before !== null && time(e.timestamp) === time(before);
+    before = at;
+    return [
+      gap >= PAUSE && h("li", {class: "pause"}, t("auditPause", {n: gap.toLocaleString(prefs.lang, {maximumFractionDigits: gap < 10 ? 1 : 0})})),
+      h("li", {}, h("details", {},
+        h("summary", {}, h("time", {datetime: e.timestamp, class: sameSecond ? "same" : ""}, time(e.timestamp)),
+          h("span", {class: "mark " + look[1]}, icon(look[0])),
+          h("b", {}, station ? t("st_" + station) : "—"),
+          h("span", {class: "line"}, text, extra && h("small", {}, extra)), icon("chevron")),
+        fields(e))),
+    ];
+  }));
+}
+const known = (prefix, value) => (I18N[prefs.lang][prefix + value] ? t(prefix + value) : null);
+// Stored codes with a text of their own; the code stays beside the text.
+const WORDS = {
+  tool: (v) => known("tool_", v), decision: (v) => known("d_", v), verdict: (v) => known("v_", v), status: (v) => known("rs_", v),
+  reason_code: (v) => known("c_", v.split(" ")[0]), risk_flags: (v) => known("rf_", v), edge_type: (v) => known("edge_", v),
+  trust_level: (v) => known("trust_", v), outcome: (v) => known("out_", v), available: (v) => t(v ? "yes" : "no"), approved: (v) => t(v ? "yes" : "no"),
+};
+function fields(e) {
+  const {arguments: args = {}, ...rest} = e.metadata || {};
+  const row = (key, value) => h("div", {}, h("dt", {}, known("f_", key) || key),
+    h("dd", {}, (Array.isArray(value) ? value : [value]).map((v) => {
+      const words = v !== null && WORDS[key] ? WORDS[key](v) : null;
+      const code = typeof v === "boolean" ? null : h("code", {}, v === null ? "—" : String(v));
+      return h("span", {}, words, words && " ", code);
+    }), Array.isArray(value) && !value.length && "—"));
+  return h("dl", {}, row("time", time(e.timestamp, {hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3})),
+    Object.entries(args).map(([k, v]) => row(k, v)),
+    Object.entries(rest).filter(([k]) => k !== "task_id").map(([k, v]) => row(k, v)),
+    row("event_type", e.event_type), row("event_id", e.event_id));
+}
+function sources(graph) {
+  if (!graph || graph.status === "empty") return null;
+  const from = graph.edges.filter((edge) => edge.edge_type === "DERIVED_FROM").map((edge) => graph.nodes.find((n) => n.node_id === edge.target)).filter(Boolean);
+  const shown = graph.edges.some((edge) => edge.edge_type === "EXPOSED_TO_AGENT");
+  return h("section", {class: "record-source"}, h("h3", {}, t("auditGraph")),
+    from.map(({attributes: a}) => h("p", {}, h("b", {}, a.path || a.source_id || "—"), a.trust_level && h("span", {class: "muted"}, known("trust_", a.trust_level) || a.trust_level))),
+    shown && h("p", {class: "muted"}, t("auditShown")),
+    graph.status !== "available" && h("p", {class: "muted"}, t("graph_" + graph.status)));
 }
 function download() {
   const data = state.detail;
@@ -91,11 +139,18 @@ function download() {
   document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function nodeName(graph, id) {
-  const node = graph.nodes.find((n) => n.node_id === id);
-  const a = (node && node.attributes) || {};
-  if (id.startsWith("agent:")) return t("node_agent");
-  return a.path || (id.startsWith("result:") ? t("node_result") : id.split(":")[0]);
+// On paper every line is open and the colors are the light ones.
+let folded = [];
+function beforePrint() {
+  folded = [...document.querySelectorAll(".record details:not([open])")];
+  for (const el of folded) el.open = true;
+  document.documentElement.dataset.theme = "light";
+  if (state.detail) document.title = [t("auditPage"), title(state.detail.summary), targetName(state.detail.summary)].filter(Boolean).join(" - ").replace(/[\\/:]/g, "_");
+}
+function afterPrint() {
+  for (const el of folded) el.open = false;
+  folded = [];
+  applyLanguage();
 }
 
 /* ---- data ---- */
@@ -155,6 +210,8 @@ $("task").addEventListener("change", () => { state.offset = 0; loadList().catch(
 $("filter").addEventListener("input", renderList);
 $("previous").addEventListener("click", () => { state.offset = Math.max(0, state.offset - LIMIT); loadList().catch(showError); });
 $("next").addEventListener("click", () => { state.offset += LIMIT; loadList().catch(showError); });
+window.addEventListener("beforeprint", beforePrint);
+window.addEventListener("afterprint", afterPrint);
 $("refresh").addEventListener("click", refresh);
 $("faq-btn").addEventListener("click", () => openFaq());
 $("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", String($("sidebar").classList.toggle("open"))));

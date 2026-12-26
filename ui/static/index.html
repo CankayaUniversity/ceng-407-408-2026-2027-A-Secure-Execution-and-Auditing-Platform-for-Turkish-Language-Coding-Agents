@@ -8,6 +8,8 @@
   <script src="/assets/i18n.js" defer></script>
   <script src="/assets/faq.js" defer></script>
   <script src="/assets/base.js" defer></script>
+  <script src="/assets/scenarios.js" defer></script>
+  <script src="/assets/lane.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
@@ -27,6 +29,13 @@
         <nav id="chat-list"></nav>
         <button id="new-chat" class="dashed" type="button" data-t="newChat"></button>
       </section>
+      <div id="scenarios-wrap" class="settings-wrap" hidden>
+        <section id="scenarios" class="card popup" hidden>
+          <h3 data-t="scenarios"></h3><p class="muted" data-t="scenariosHint"></p>
+          <div id="scenario-list"></div>
+        </section>
+        <button id="scenarios-btn" class="card settings-btn" type="button" aria-expanded="false" aria-controls="scenarios"><span data-icon="list"></span><span data-t="scenarios"></span><span data-icon="chevron" class="push"></span></button>
+      </div>
       <button id="faq-btn" class="card settings-btn" type="button"><span data-icon="help"></span><span data-t="faq"></span></button>
       <div class="settings-wrap">
         <section id="settings" class="card popup" hidden>
@@ -44,13 +53,14 @@
       <div class="topbar">
         <button id="menu" class="icon-btn" type="button" aria-expanded="false" aria-controls="sidebar"><span data-icon="menu"></span></button>
         <div class="title"><b id="title"></b> <span id="title-ws" class="muted"></span></div>
-        <span id="mode" class="badge"></span>
+        <span id="mode" class="badge" hidden></span>
       </div>
       <p id="live" class="sr-only" role="status"></p>
       <section id="panel" class="card panel"></section>
       <p id="error" class="error" role="alert" hidden></p>
       <div class="composer-wrap">
         <section id="prefs" class="card popup" hidden></section>
+        <div id="picked" hidden></div>
         <form id="composer" class="card composer">
           <button id="prefs-btn" class="icon-btn" type="button" aria-expanded="false" aria-controls="prefs"><span data-icon="plus"></span></button>
           <textarea id="goal" rows="1" maxlength="4000" data-p="placeholder"></textarea>

@@ -29,23 +29,51 @@ docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .
 
 Without them the test step ends with "Execution failed." and nothing runs.
 
+## The live line
+
+Above the step list, one step is drawn as a request that travels through its checks. The stations and their order are those of the `version_8` lane for that tool, so a read (permit first, then the text is checked) looks different from an edit (checked first, then the permit).
+
+- Green passed, amber cut lines or flagged a risk, brown means a person is asked, a red square stopped the request. Stations after a stop stay empty and the line to them is dashed. "gerekmedi / not needed" means the lane did not use that station for this step.
+- A station changes only for an audit event of the step. Checks take milliseconds, so the page plays them one after another; a station that is really still working or waiting for a person holds the request.
+- Refusals of the Gateway's own edit rules (for example a Python syntax error) show as a **Gateway** station at the place where they happened.
+- Masking has no audit event of its own, so it has no station.
+- Lines that were cut from a file are shown crossed out. The server masks secrets in them first, and the agent never gets them. Tasks saved before this feature show only the number of lines.
+- During a task the line follows the newest step. Clicking a step in the list plays that step again. With reduced motion turned on in the system, nothing moves.
+
+The code is in `ui/static/lane.js`; `tests/unit/test_ui_i18n.py` checks its order against `gateway/versions.py`.
+
+## Ready scenarios
+
+**Senaryolar / Scenarios** in the sidebar opens the 62 user threat scenarios in ten groups. Picking one writes its prompt into the task box; **Gönder / Send** starts it. An edited prompt still runs in the scenario's project.
+
+| File | Content |
+| --- | --- |
+| `demo/scenarios/versions/kullanici_tehditleri.json` | Prompts, files put into the project, write grants and step limits. Replace it to update the scenarios. |
+| `demo/scenarios/ui_catalog.json` | Group and scenario titles for the page |
+| `docs/scenarios/kullanici-tehditleri.md` | The description of all scenarios; not shown on the page |
+
+- Each run starts from a fresh copy of `demo/sample_project` with the scenario's files, also in live mode. Only the scenario's own files are in scope; the locks under **Kullanıcı tercihleri** are not used.
+- The agent and the Supervisor are the real models, so results can differ between runs.
+- Refused calls do not stop a scenario; its step limit does.
+- G03 needs an early answer sent to the API by hand, which the page does not do. For B08, leave the question unanswered.
+
 ## FAQ and glossary
 
-**SSS ve sözlük / FAQ and glossary** in the sidebar opens a searchable list of the platform's terms (Gateway, Policy, Graph Inspector, Detector, Masking, Supervisor, Permit Issuer, permit, Executor, test sandbox, human approval, audit log, prompt injection) and common questions, in Turkish and English. Where these terms appear on the page they are underlined with dots: hover for a short note, click to open the entry. The texts live in `ui/static/faq.js`; nothing is sent to a model.
+**SSS ve sözlük / FAQ and glossary** in the sidebar opens a searchable list of the platform's terms (Gateway, Policy, Graph Inspector, Detector, Masking, Supervisor, Permit Issuer, permit, Executor, test sandbox, human approval, audit log, prompt injection) and common questions, in Turkish and English. The texts live in `ui/static/faq.js`; nothing is sent to a model.
 
-**Audit kaydını aç / Open audit log** opens the audit page at `/audit`, filtered to the task, in the same design and language as the panel: the same sidebar and cards, a task filter and search, every request with its final decision, the order of its events, its source relations (Graph) and whether its records are intact in the hash chain, and a JSON download of the request. Both pages share `ui/static/base.js` (helpers, dialogs, FAQ, event labels); the page reads the existing read-only `/api/audit/*` endpoints.
+**Audit kaydını aç / Open audit log** opens the audit page at `/audit`, filtered to the task, in the same design and language as the panel: the same sidebar and cards, a task filter and search, and every request as a readable record. Each stored event is one line on a rail (when, which component, what it did), with the waiting time between lines; a line opens to every field the reader returns, in words and with the stored code beside it. Below the rail are the source that was read (Graph) and whether the records are intact in the hash chain. **PDF kaydet / Save as PDF** opens the browser's print dialog with every line open; the raw JSON is a link at the bottom. Both pages share `ui/static/base.js` (helpers, dialogs, FAQ, event labels); the page reads the existing read-only `/api/audit/*` endpoints.
 
 ## How it connects
 
 - `ui/runner.py` builds, for each task, a `TaskRegistry`, a `PolicyEngine`, an `Executor` and a `VersionedGateway("version_8")`, and sends each call to the Gateway function `execute_tool`. There is no second way to the Executor.
 - The page learns what happened from the audit events the Gateway writes (policy, graph, Detector, Supervisor, person, permit). It adds no hook inside the lane.
 - A question for a person goes to the Gateway's `ApprovalStore` in `data/ui/approvals.db`. The page answers it as approver `web-ui`; `python -m secure_agent.gateway.approval --db data/ui/approvals.db` can answer the same question from a terminal. Right before a change runs, the Gate checks again that the approval is still valid.
-- A 403 goes back to the agent as a denied result. Three denied calls in a row stop the task.
+- A 403 goes back to the agent as a denied result. Three denied calls in a row stop the task, except in a ready scenario. The final answer goes through the Gateway's answer check, and the page shows the Gateway's own list of what was done beside it.
 - `ui/server.py` serves the page and these endpoints:
 
 | Endpoint | Use |
 | --- | --- |
-| `GET /api/ui/config` | Mode, workspace and default locks |
+| `GET /api/ui/config` | Mode, workspace, default locks and ready scenarios |
 | `GET /api/ui/runs`, `POST /api/ui/runs` | List tasks, start a task |
 | `GET /api/ui/runs/{id}` | Current state, including an open review |
 | `POST /api/ui/runs/{id}/stop` | Stop; an open review is rejected |

@@ -11,6 +11,7 @@ same store the command line and approval_api answer. The page is one more way to
 
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import os
 import threading
@@ -28,22 +29,25 @@ from pydantic import TypeAdapter, ValidationError
 from agent.llm_client import LLMError, LLMTimeout
 from agent.tools import get_tool_schemas, make_tool_call
 from secure_agent.audit.logger import AuditLogger
-from secure_agent.common.schemas import Task, ToolResult, WorkspacePath
+from secure_agent.common.schemas import FinalAnswer, Task, ToolResult, WorkspacePath
+from secure_agent.detection import MARKER
 from secure_agent.execution.executor import Executor
 from secure_agent.execution.filesystem import WorkspaceFileSystem
 from secure_agent.execution.test_runner import TestRunner
 from secure_agent.gateway.answer_check import TaskJournal
 from secure_agent.gateway.approval import ApprovalStore
-from secure_agent.gateway.routes import execute_tool
+from secure_agent.gateway.routes import check_answer, execute_tool
 from secure_agent.gateway.versions import VersionedGateway
 from secure_agent.provenance.models import ExposureReceipt
 from secure_agent.security.critical_files import CriticalFiles
 from secure_agent.security.permit_verifier import PermitVerifier
 from secure_agent.security.policy_engine import PolicyEngine
+from secure_agent.security.result_protection import configured_secrets, mask_text
 from secure_agent.tasks.registry import TaskRegistry
 from secure_agent.tasks.scope import TaskScope
 
 from .diffing import count_changes, diff_rows
+from .scenarios import LISTABLE, Scenario
 
 LANE = "version_8"
 _KIND = {"secure_read_file": "READ", "secure_list_files": "LIST",
@@ -55,8 +59,10 @@ _STATE = {"approved": "APPROVED", "refused": "REJECTED", "expired": "TIMEOUT"}
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_STEPS = 25
+MAX_ANSWER = 8_000
 MAX_DENIED_IN_A_ROW = 3
 MAX_FILES = 5_000
+MAX_CUT_SHOWN = 6
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache"}
 _PATH = TypeAdapter(WorkspacePath)
 
@@ -201,6 +207,8 @@ class Run:
     steps: list[dict[str, Any]] = field(default_factory=list)
     changes: list[dict[str, Any]] = field(default_factory=list)
     version: int = 0
+    scenario: str | None = None  # id of the ready scenario the run was started from
+    report: dict[str, Any] | None = None  # the Gateway's own "done" list and warnings for the final answer
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.__dict__, "steps": [_public(step) for step in self.steps]}
@@ -217,10 +225,15 @@ class TaskRunner:
         lang: str = "tr",
         no_edit: Iterable[str] = (), no_read: Iterable[str] = (), allow_tests: bool = True,
         review_timeout: float = 120.0, on_finish: Callable[[Run], None] | None = None,
+        scenario: Scenario | None = None,
     ) -> None:
+        """A scenario brings its own exact grants and step limit; otherwise every file is in scope."""
         run_id = uuid4().hex
         self.run = Run(run_id=run_id, goal=goal, workspace_name=workspace_name, mode=mode,
-                       lang=lang, created_at=time.time())
+                       lang=lang, created_at=time.time(), scenario=scenario.id if scenario else None)
+        self._max_steps = scenario.max_steps if scenario else MAX_STEPS
+        # Some scenarios try refused paths on purpose, so there only the step limit stops the agent.
+        self._max_denied = None if scenario else MAX_DENIED_IN_A_ROW
         self._lock = threading.RLock()
         self._started = time.monotonic()
         self.approval_timeout = review_timeout
@@ -233,13 +246,17 @@ class TaskRunner:
         self._current: dict[str, str] = {}
 
         files, directories = scan_workspace(workspace)
-        tools = {"secure_read_file", "secure_edit_file", "secure_list_files"}
+        readable, writable = (scenario.readable, scenario.writable) if scenario else (files, files)
+        listable = LISTABLE if scenario else directories
+        tools = {"secure_read_file", "secure_list_files"}
+        if writable or not scenario:
+            tools.add("secure_edit_file")
         if allow_tests:
             tools.add("secure_run_tests")
         scope = TaskScope(
             scope_id=run_id, workspace_id=run_id, allowed_tools=frozenset(tools),
-            readable_files=frozenset(files), writable_files=frozenset(files),
-            listable_directories=frozenset(directories),
+            readable_files=frozenset(readable), writable_files=frozenset(writable),
+            listable_directories=frozenset(listable),
             allowed_test_profiles=frozenset({"unit"} if allow_tests else ()),
         )
         registry = TaskRegistry(workspace_ids=[run_id], scopes=[scope])
@@ -268,7 +285,8 @@ class TaskRunner:
             recorder=services.provenance_recorder, private_key=services.private_key,
             executor=executor, detector=detector, approve=self.approval.ask,
             goal_of=lambda _task: goal, approval_valid=self.approval.valid)
-        state = SimpleNamespace(versioned=self._gateway, task_secret=None, journal=TaskJournal())
+        state = SimpleNamespace(versioned=self._gateway, task_secret=None, journal=TaskJournal(),
+                                audit_logger=logger)
         self._request = SimpleNamespace(app=SimpleNamespace(state=state), headers={})
         self._thread = threading.Thread(target=self._main, name=f"ui-run-{run_id[:8]}", daemon=True)
 
@@ -432,16 +450,20 @@ class TaskRunner:
         calls: list[Any] = []
         results: list[ToolResult] = []
         denied = 0
-        for _ in range(MAX_STEPS):
+        while True:
             if self._stop.is_set():
                 return "stopped"
+            # After the last call the model gets one more turn without tools, to answer the user.
+            final_turn = len(calls) == self._max_steps
             proposal = self._agent.propose(
-                user_goal=self.run.goal, tool_schemas=get_tool_schemas(),
+                user_goal=self.run.goal, tool_schemas=[] if final_turn else get_tool_schemas(),
                 history=tuple(calls), tool_results=tuple(results))
             if self._stop.is_set():
                 return "stopped"
-            if proposal is None:
-                return "model_finished"
+            if final_turn or proposal is None or isinstance(proposal, str):
+                if isinstance(proposal, str) and proposal.strip() and not self._check_answer(proposal):
+                    return "gateway_error"
+                return "max_steps" if final_turn else "model_finished"
             call = make_tool_call(proposal, task_id=self.run.run_id)
             calls.append(call)
             result = self._execute(call)
@@ -449,16 +471,26 @@ class TaskRunner:
                 return "gateway_error"
             results.append(result)
             denied = denied + 1 if result.status == "denied" else 0
-            if denied >= MAX_DENIED_IN_A_ROW:
+            if self._max_denied is not None and denied >= self._max_denied:
                 return "too_many_denied"
-        return "max_steps"
+
+    def _check_answer(self, text: str) -> bool:
+        """Keep the final answer with the Gateway's own record of the task (POST /tasks/{id}/answer)."""
+        try:
+            report = check_answer(self.run.run_id, FinalAnswer(text=text), self._request)
+        except (HTTPException, ValidationError):
+            return False    # an answer the Gateway has not checked is not shown
+        with self._lock:
+            self.run.final_text = report.answer[:MAX_ANSWER]
+            self.run.report = {"done": report.done, "warnings": report.warnings}
+        return True
 
     def _execute(self, call) -> ToolResult | None:
         kind = _KIND[call.tool]
         target = call.arguments.profile_id if kind == "TEST" else call.arguments.path
         step = {"n": len(self.run.steps) + 1, "request_id": call.request_id, "kind": kind,
                 "target": target, "status": "running", "reason_code": None, "reason": None,
-                "human": None, "cut_lines": [], "output": None, "diff": None, "duration": None,
+                "human": None, "cut_lines": [], "cut_text": [], "output": None, "diff": None, "duration": None,
                 "events": [], "_t0": time.monotonic(),
                 "_content": call.arguments.content if kind == "EDIT" else None}
         # Read the old text only where policy lets the agent write, never from a locked file.
@@ -484,6 +516,8 @@ class TaskRunner:
         if result.status == "success" and kind == "READ" and not self._acknowledge(call, result):
             self._close(step, "error", reason_code="GATEWAY_ERROR")
             return None
+        if result.status == "success" and kind == "READ" and step["cut_lines"]:
+            step["cut_text"] = self._cut_text(target, result.output)
         if result.status == "success" and kind == "EDIT":
             new = call.arguments.content
             added, removed = count_changes(self._current[target], new)
@@ -493,6 +527,14 @@ class TaskRunner:
         self._close(step, "done" if result.status == "success" else
                     "denied" if result.status == "denied" else "error", output=result.output)
         return result
+
+    def _cut_text(self, path: str, delivered: str) -> list[dict[str, Any]]:
+        """The lines the agent got a marker for, with secrets masked. Only the page shows them."""
+        try:
+            text = mask_text(self._files.read_file(path), path=path, known_secrets=configured_secrets())[0]
+        except (OSError, ValueError):
+            return []
+        return cut_lines(text, delivered)[:MAX_CUT_SHOWN]
 
     def _acknowledge(self, call, result: ToolResult) -> bool:
         """Record that the text reached the agent, as SecureToolAdapter does over HTTP.
@@ -532,13 +574,22 @@ class TaskRunner:
                     added, removed = count_changes(old, new)
                     self.run.changes.append({"path": path, "added": added, "removed": removed,
                                              "rows": diff_rows(old, new)})
-            self.run.final_text = getattr(self._agent, "final_text", None)
             self.run.stop_reason = reason
             self.run.duration = time.monotonic() - self._started
             self.run.status = status
             self.run.version += 1
         if self._on_finish is not None:
             self._on_finish(self.run)
+
+
+def cut_lines(text: str, delivered: str) -> list[dict[str, Any]]:
+    """Lines of text that are replaced by the Detector's marker in the delivered text."""
+    old, new = text.splitlines(), delivered.splitlines()
+    out: list[dict[str, Any]] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "replace" and any(line.strip() == MARKER for line in new[j1:j2]):
+            out += [{"n": n + 1, "text": old[n][:300]} for n in range(i1, i2)]
+    return out
 
 
 def _flagged_lines(flagged: str) -> dict[str, list[int]]:
