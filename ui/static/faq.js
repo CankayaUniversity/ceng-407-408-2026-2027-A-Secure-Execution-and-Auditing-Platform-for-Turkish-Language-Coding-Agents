@@ -1,6 +1,6 @@
 "use strict";
 // FAQ and glossary for the page, in both languages. Plain text only; app.js renders it with textContent.
-// "words" are the spellings that get a tooltip where they appear on the page (longest first).
+// "words" are the spellings of a term; the search box also looks in them.
 // tests/unit/test_ui_faq.py checks that every entry has both languages.
 const FAQ = [
   {"id": "gateway", "cat": "term", "words": ["Gateway"],

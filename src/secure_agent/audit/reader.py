@@ -86,7 +86,7 @@ def _metadata(metadata):
     # Keep only small, known audit fields. Never forward arbitrary metadata.
     names = ("task_id", "tool", "decision", "reason_code", "verdict", "status",
              "source_id", "trust_level", "source_node_id", "result_node_id",
-             "edge_type", "agent_id", "permit_id", "outcome", "available")
+             "edge_type", "agent_id", "permit_id", "outcome", "available", "approved")
     safe = {key: metadata[key] for key in names
             if key in metadata and isinstance(metadata[key], (str, bool, int, float, type(None)))}
     arguments = metadata.get("arguments")

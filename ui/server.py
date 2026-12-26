@@ -34,6 +34,7 @@ from secure_agent.provenance.recorder import ProvenanceRecorder
 from secure_agent.provenance.repository import ProvenanceRepository
 from secure_agent.detection import TurkishDetector
 
+from .scenarios import PROJECT as SCENARIO_PROJECT, ScenarioSet, load_scenarios
 from .runner import (
     ALWAYS_LOCKED, DEFAULT_NO_EDIT, DEFAULT_NO_READ, LANE, ROOT, BadPath, Run, Services,
     TaskRunner, is_risky,
@@ -52,7 +53,9 @@ ModelFactory = Callable[[str], tuple[Any, Any]]
 
 class StartRun(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    goal: str = Field(min_length=1, max_length=4_000)
+    goal: str = Field(default="", max_length=4_000)
+    # A ready scenario: its files, grants and step limit are used, and its prompt when goal is empty.
+    scenario: str | None = Field(default=None, max_length=80)
     lang: Literal["tr", "en"] = "tr"
     no_edit: list[str] = Field(default_factory=list, max_length=200)
     no_read: list[str] = Field(default_factory=list, max_length=200)
@@ -97,15 +100,18 @@ class RunStore:
 def create_ui(
     data_dir: str | Path, *, workspace: str | Path | None = None,
     models: ModelFactory | None = None, token: str | None = None,
+    scenarios: ScenarioSet | None = None,
 ) -> FastAPI:
     """Both modes use the real agent and the real Supervisor (models, see live_models()).
 
     workspace=None is demo mode: the task runs on a fresh copy of demo/ui_project,
     so no real folder changes. With a workspace the task runs on that folder.
+    A ready scenario always runs on a fresh copy of demo/sample_project, in both modes.
     """
     demo = workspace is None
     if models is None:
         raise ValueError("The agent and the Supervisor are real models: pass models (see live_models()).")
+    scenarios = load_scenarios() if scenarios is None else scenarios
     source = DEMO_PROJECT if demo else Path(workspace).resolve(strict=True)
     data = Path(data_dir).resolve()
     data.mkdir(parents=True, exist_ok=True)
@@ -177,38 +183,48 @@ def create_ui(
         return {"mode": "demo" if demo else "live", "lane": LANE, "workspace": {
                     "name": source.name, "path": _short(source)},
                 "always_locked": ALWAYS_LOCKED, "default_no_edit": DEFAULT_NO_EDIT,
-                "default_no_read": DEFAULT_NO_READ, "review_timeouts": REVIEW_TIMEOUTS}
+                "default_no_read": DEFAULT_NO_READ, "review_timeouts": REVIEW_TIMEOUTS,
+                "scenarios": scenarios.public()}
 
     @app.get("/api/ui/runs")
     def runs():
         items = {item["run_id"]: item for item in store.all()}
         items.update({run_id: r.run.to_dict() for run_id, r in runners.items()})
-        return [{k: item.get(k) for k in ("run_id", "goal", "status", "created_at", "workspace_name")}
+        return [{k: item.get(k) for k in ("run_id", "goal", "status", "created_at", "workspace_name", "scenario")}
                 for item in sorted(items.values(), key=lambda i: i["created_at"], reverse=True)]
 
     @app.post("/api/ui/runs", status_code=201)
     def start(body: StartRun):
-        if not body.goal.strip():
+        scenario = scenarios.items.get(body.scenario) if body.scenario is not None else None
+        if body.scenario is not None and scenario is None:
+            raise HTTPException(422, {"code": "unknown_scenario"})
+        if scenario is None and not body.goal.strip():
             raise HTTPException(422, {"code": "empty_goal"})
         if body.review_timeout not in REVIEW_TIMEOUTS:
             raise HTTPException(422, {"code": "bad_timeout"})
         with start_lock:
             if any(r.active for r in runners.values()):
                 raise HTTPException(409, {"code": "busy"})
-            target = source
-            if demo:
-                target = data / "workspace" / source.name
+            project = SCENARIO_PROJECT if scenario else source
+            copied = demo or scenario is not None
+            target = project
+            if copied:
+                target = data / "workspace" / project.name
                 shutil.rmtree(target.parent, ignore_errors=True)
-                shutil.copytree(source, target, ignore=shutil.ignore_patterns(
+                shutil.copytree(project, target, ignore=shutil.ignore_patterns(
                     "__pycache__", ".pytest_cache"))
+            if scenario:
+                scenario.write_files(target)
             agent, supervisor = models(body.lang)
             try:
                 runner = TaskRunner(
-                    goal=body.goal.strip(), workspace=target, workspace_name=source.name,
+                    goal=body.goal.strip() or scenario.goal, workspace=target,
+                    workspace_name=project.name,
                     services=services, agent=agent, supervisor=supervisor,
-                    detector=TurkishDetector(), mode="demo" if demo else "live", lang=body.lang,
-                    no_edit=body.no_edit, no_read=body.no_read, allow_tests=body.allow_tests,
-                    review_timeout=body.review_timeout, on_finish=store.save)
+                    detector=TurkishDetector(), mode="demo" if copied else "live", lang=body.lang,
+                    no_edit=() if scenario else body.no_edit, no_read=() if scenario else body.no_read,
+                    allow_tests=scenario is not None or body.allow_tests,
+                    review_timeout=body.review_timeout, on_finish=store.save, scenario=scenario)
             except BadPath as error:
                 raise HTTPException(422, {"code": "bad_path", "value": str(error)}) from None
             runners[runner.run.run_id] = runner
@@ -294,16 +310,7 @@ def live_models() -> ModelFactory:
     for name in ("GEMINI_API_KEY", "LLM_API_KEY"):
         os.environ.pop(name, None)
 
-    class Agent(LLMClient):
-        final_text: str | None = None
-
-        def __init__(self) -> None:
-            super().__init__(config, on_final_text=self._keep)
-
-        def _keep(self, text: str) -> None:
-            self.final_text = text[:8_000]
-
     def supervisor(registry):
         return Supervisor(registry=registry, llm_client=client, second_opinion=True)
 
-    return lambda lang: (Agent(), supervisor)
+    return lambda lang: (LLMClient(config), supervisor)
