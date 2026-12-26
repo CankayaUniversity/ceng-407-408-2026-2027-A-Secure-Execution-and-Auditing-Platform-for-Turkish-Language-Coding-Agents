@@ -77,7 +77,7 @@ def test_page_uses_only_known_keys():
 def test_audit_page_uses_only_known_keys():
     keys = _texts()["tr"].keys()
     html = (STATIC / "audit.html").read_text(encoding="utf-8")
-    script = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("audit.js", "base.js"))
+    script = "".join((STATIC / name).read_text(encoding="utf-8") for name in ("audit.js", "base.js", "pdf.js"))
     used = set(re.findall(r'data-[tp]="(\w+)"', html)) | set(re.findall(r'\bt\("(\w+)"[,)]', script))
     used |= {"st_" + s for s in re.findall(r'return \w*[^;\n]*?\["(\w+)", t\(', script)}
     used |= {"ev_policy_" + d for d in ("ALLOW", "DENY", "REVIEW")}

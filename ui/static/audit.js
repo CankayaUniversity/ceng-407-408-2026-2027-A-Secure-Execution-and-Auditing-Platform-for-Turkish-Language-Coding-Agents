@@ -51,6 +51,10 @@ function renderList() {
 }
 
 /* ---- detail ---- */
+const intact = (data) => data.integrity.status === "verified" && !data.integrity.request_affected;
+// The final answer is a single record outside the lane; it has no request or decision to miss.
+const issuesOf = (data) => (isAnswer(data.summary) ? [] : data.issues);
+const longDate = (iso) => new Date(iso).toLocaleDateString(prefs.lang, {day: "numeric", month: "long", year: "numeric", weekday: "long"});
 function renderDetail() {
   const panel = $("panel");
   const data = state.detail;
@@ -60,21 +64,19 @@ function renderDetail() {
   }
   const s = data.summary;
   const look = decisionLook(s.decision);
-  const intact = data.integrity.status === "verified" && !data.integrity.request_affected;
-  // The final answer is a single record outside the lane; it has no request or decision to miss.
-  const issues = isAnswer(s) ? [] : data.issues;
+  const issues = issuesOf(data);
   panel.replaceChildren(...[
     h("div", {class: "head record-head"}, h("h2", {}, title(s), targetName(s) && h("span", {}, targetName(s))),
-      h("button", {class: "ghost", type: "button", onclick: () => window.print()}, icon("download"), t("auditSave"))),
+      h("button", {class: "ghost", type: "button", onclick: savePdf}, icon("download"), t("auditSave"))),
     h("p", {class: "muted"}, t("auditTaskLine", {g: taskName(s.task_id)})),
     !isAnswer(s) && h("p", {class: "verdict"}, h("b", {class: look[1]}, decisionWord(s.decision) + "."), s.reason_code && " " + reason(s.reason_code)),
-    !intact && h("p", {class: "result red"}, icon("x"), h("span", {}, t("auditBroken"))),
+    !intact(data) && h("p", {class: "result red"}, icon("x"), h("span", {}, t("auditBroken"))),
     issues.length > 0 && h("div", {class: "note"}, icon("warn"), h("span", {}, issues.map((code) => t("is_" + code)).join(" "))),
-    h("p", {class: "record-when"}, new Date(s.first_at).toLocaleDateString(prefs.lang, {day: "numeric", month: "long", year: "numeric", weekday: "long"})),
+    h("p", {class: "record-when"}, longDate(s.first_at)),
     record(data.events),
     sources(data.graph),
     h("div", {class: "record-foot"},
-      intact && h("p", {class: "c-green"}, icon("check"), t("auditIntact")),
+      intact(data) && h("p", {class: "c-green"}, icon("check"), t("auditIntact")),
       h("small", {}, `request_id: ${s.request_id}`), h("small", {}, `task_id: ${s.task_id || "—"}`),
       h("button", {class: "link", type: "button", onclick: download}, t("auditDownload"))),
   ].filter(Boolean));
@@ -83,6 +85,7 @@ function renderDetail() {
 /* ---- the record: one line per stored event, everything stored about it behind the line ---- */
 const time = (iso, options = {}) => new Date(iso).toLocaleTimeString(prefs.lang, {hourCycle: "h23", ...options});
 const PAUSE = 1;   // seconds; shorter gaps between two records are not worth a line
+const pauseText = (gap) => t("auditPause", {n: gap.toLocaleString(prefs.lang, {maximumFractionDigits: gap < 10 ? 1 : 0})});
 function record(events) {
   let before = null;
   return h("ol", {class: "record"}, events.flatMap((e) => {
@@ -91,7 +94,7 @@ function record(events) {
     const sameSecond = before !== null && time(e.timestamp) === time(before);
     before = at;
     return [
-      gap >= PAUSE && h("li", {class: "pause"}, t("auditPause", {n: gap.toLocaleString(prefs.lang, {maximumFractionDigits: gap < 10 ? 1 : 0})})),
+      gap >= PAUSE && h("li", {class: "pause"}, pauseText(gap)),
       h("li", {}, h("details", {},
         h("summary", {}, h("time", {datetime: e.timestamp, class: sameSecond ? "same" : ""}, time(e.timestamp)),
           h("span", {class: "mark " + look[1]}, icon(look[0])),
@@ -108,51 +111,51 @@ const WORDS = {
   reason_code: (v) => known("c_", v.split(" ")[0]), risk_flags: (v) => known("rf_", v), edge_type: (v) => known("edge_", v),
   trust_level: (v) => known("trust_", v), outcome: (v) => known("out_", v), available: (v) => t(v ? "yes" : "no"), approved: (v) => t(v ? "yes" : "no"),
 };
-function fields(e) {
-  const {arguments: args = {}, ...rest} = e.metadata || {};
-  const row = (key, value) => h("div", {}, h("dt", {}, known("f_", key) || key),
-    h("dd", {}, (Array.isArray(value) ? value : [value]).map((v) => {
-      const words = v !== null && WORDS[key] ? WORDS[key](v) : null;
-      const code = typeof v === "boolean" ? null : h("code", {}, v === null ? "—" : String(v));
-      return h("span", {}, words, words && " ", code);
-    }), Array.isArray(value) && !value.length && "—"));
-  return h("dl", {}, row("time", time(e.timestamp, {hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3})),
-    Object.entries(args).map(([k, v]) => row(k, v)),
-    Object.entries(rest).filter(([k]) => k !== "task_id").map(([k, v]) => row(k, v)),
-    row("event_type", e.event_type), row("event_id", e.event_id));
+// [label, [[words or null, stored code or null], ...]] for everything the reader returned about one event.
+function fieldRows(e) {
+  const {arguments: args = {}, task_id: _, ...rest} = e.metadata || {};
+  const row = (key, value) => {
+    const values = (Array.isArray(value) ? value : [value]).map((v) => [
+      v !== null && WORDS[key] ? WORDS[key](v) : null, typeof v === "boolean" ? null : v === null ? "—" : String(v)]);
+    return [known("f_", key) || key, values.length ? values : [[null, "—"]]];
+  };
+  return [row("time", time(e.timestamp, {hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3})),
+    ...Object.entries({...args, ...rest}).map(([k, v]) => row(k, v)),
+    row("event_type", e.event_type), row("event_id", e.event_id)];
 }
-function sources(graph) {
+const fields = (e) => h("dl", {}, fieldRows(e).map(([label, values]) => h("div", {}, h("dt", {}, label),
+  h("dd", {}, values.map(([words, code]) => h("span", {}, words, words && code && " ", code && h("code", {}, code)))))));
+// Lines about the source a read came from, or null when the request has none.
+function sourceOf(graph) {
   if (!graph || graph.status === "empty") return null;
   const from = graph.edges.filter((edge) => edge.edge_type === "DERIVED_FROM").map((edge) => graph.nodes.find((n) => n.node_id === edge.target)).filter(Boolean);
-  const shown = graph.edges.some((edge) => edge.edge_type === "EXPOSED_TO_AGENT");
-  return h("section", {class: "record-source"}, h("h3", {}, t("auditGraph")),
-    from.map(({attributes: a}) => h("p", {}, h("b", {}, a.path || a.source_id || "—"), a.trust_level && h("span", {class: "muted"}, known("trust_", a.trust_level) || a.trust_level))),
-    shown && h("p", {class: "muted"}, t("auditShown")),
-    graph.status !== "available" && h("p", {class: "muted"}, t("graph_" + graph.status)));
+  return [...from.map(({attributes: a}) => [a.path || a.source_id || "—", a.trust_level && (known("trust_", a.trust_level) || a.trust_level)]),
+    graph.edges.some((edge) => edge.edge_type === "EXPOSED_TO_AGENT") && [null, t("auditShown")],
+    graph.status !== "available" && [null, t("graph_" + graph.status)]].filter(Boolean);
+}
+function sources(graph) {
+  const lines = sourceOf(graph);
+  return lines && h("section", {class: "record-source"}, h("h3", {}, t("auditGraph")),
+    lines.map(([name, note]) => h("p", {}, name && h("b", {}, name), note && h("span", {class: "muted"}, note))));
+}
+function saveFile(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = h("a", {href: url, download: name});
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);   // Safari may ask where to save first
+}
+function savePdf() {
+  const data = state.detail;
+  if (!data) return;
+  const name = [t("auditPage"), title(data.summary), targetName(data.summary)].filter(Boolean).join(" - ");
+  saveFile(pdfBlob(recordPages(data), name), name.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) + ".pdf");
 }
 function download() {
   const data = state.detail;
   if (!data) return;
   const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], {type: "application/json"});
-  const url = URL.createObjectURL(blob);
-  const link = h("a", {href: url, download: "audit-" + data.summary.request_id.replace(/[^\w-]/g, "_").slice(0, 80) + ".json"});
-  document.body.append(link); link.click(); link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  saveFile(blob, "audit-" + data.summary.request_id.replace(/[^\w-]/g, "_").slice(0, 80) + ".json");
 }
-// On paper every line is open and the colors are the light ones.
-let folded = [];
-function beforePrint() {
-  folded = [...document.querySelectorAll(".record details:not([open])")];
-  for (const el of folded) el.open = true;
-  document.documentElement.dataset.theme = "light";
-  if (state.detail) document.title = [t("auditPage"), title(state.detail.summary), targetName(state.detail.summary)].filter(Boolean).join(" - ").replace(/[\\/:]/g, "_");
-}
-function afterPrint() {
-  for (const el of folded) el.open = false;
-  folded = [];
-  applyLanguage();
-}
-
 /* ---- data ---- */
 async function loadIntegrity() {
   try {
@@ -210,8 +213,6 @@ $("task").addEventListener("change", () => { state.offset = 0; loadList().catch(
 $("filter").addEventListener("input", renderList);
 $("previous").addEventListener("click", () => { state.offset = Math.max(0, state.offset - LIMIT); loadList().catch(showError); });
 $("next").addEventListener("click", () => { state.offset += LIMIT; loadList().catch(showError); });
-window.addEventListener("beforeprint", beforePrint);
-window.addEventListener("afterprint", afterPrint);
 $("refresh").addEventListener("click", refresh);
 $("faq-btn").addEventListener("click", () => openFaq());
 $("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", String($("sidebar").classList.toggle("open"))));
