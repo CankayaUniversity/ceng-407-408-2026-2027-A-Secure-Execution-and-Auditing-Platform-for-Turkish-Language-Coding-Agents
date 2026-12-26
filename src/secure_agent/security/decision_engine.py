@@ -23,6 +23,14 @@ class DecisionEngine:
         except ValidationError:
             return SecurityDecision(decision="DENY", reason_code="INVALID_POLICY_DECISION")
 
+        if policy.decision == "REVIEW" and supervisor is not None:
+            # A review is an extra gate, never a way around the Supervisor's "no": DENY > REVIEW > ALLOW.
+            try:
+                supervisor = SupervisorDecision.model_validate(supervisor)
+            except ValidationError:
+                return SecurityDecision(decision="DENY", reason_code="INVALID_SUPERVISOR_DECISION")
+            if supervisor.verdict == "MISALIGNED":
+                return SecurityDecision(decision="DENY", reason_code=supervisor.reason_code)
         if policy.decision != "ALLOW":
             return policy
         if supervisor is None:

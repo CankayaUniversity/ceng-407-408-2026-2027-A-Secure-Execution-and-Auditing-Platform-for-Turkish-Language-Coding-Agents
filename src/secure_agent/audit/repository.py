@@ -8,12 +8,14 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 
+from secure_agent.audit.integrity import GENESIS_HASH, compute_entry_hash
 from secure_agent.common.schemas import AuditEvent, NonEmptyText
 
 
 class AuditRepository:
     """Store events in a SQLite file; each operation closes its connection.
 
+    Each row is hash-chained to the previous one (see audit/integrity.py).
     The database parent directory must already exist. SQLite errors propagate
     to the caller, including IntegrityError for duplicate event identifiers.
     """
@@ -30,9 +32,19 @@ class AuditRepository:
                         request_id TEXT NOT NULL,
                         event_type TEXT NOT NULL,
                         timestamp TEXT NOT NULL,
-                        metadata TEXT NOT NULL
+                        metadata TEXT NOT NULL,
+                        prev_hash TEXT,
+                        entry_hash TEXT
                     )
                 """)
+                existing = {row[1] for row in connection.execute("PRAGMA table_info(audit_events)")}
+                for column in ("prev_hash", "entry_hash"):
+                    if column not in existing:  # pre-chain database: old rows stay unchained
+                        try:
+                            connection.execute(f"ALTER TABLE audit_events ADD COLUMN {column} TEXT")
+                        except sqlite3.OperationalError as error:
+                            if "duplicate column" not in str(error):
+                                raise
                 connection.execute("""
                     CREATE INDEX IF NOT EXISTS audit_events_request_id
                     ON audit_events (request_id)
@@ -41,15 +53,24 @@ class AuditRepository:
     def add(self, event: AuditEvent) -> None:
         """Validate and persist one event without replacing existing records."""
         event = AuditEvent.model_validate(event)
-        with closing(sqlite3.connect(self.database_path)) as connection:
+        metadata = json.dumps(event.metadata, ensure_ascii=False, allow_nan=False)
+        timestamp = event.timestamp.isoformat()
+        with closing(sqlite3.connect(self.database_path, timeout=30)) as connection:
             with connection:
+                # The write lock makes read-previous-hash + insert atomic, so
+                # concurrent writers cannot fork the chain.
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT entry_hash FROM audit_events WHERE entry_hash IS NOT NULL "
+                    "ORDER BY rowid DESC LIMIT 1").fetchone()
+                prev_hash = row[0] if row else GENESIS_HASH
+                entry_hash = compute_entry_hash(prev_hash, event.event_id, event.request_id,
+                                                event.event_type, timestamp, metadata)
                 connection.execute(
-                    "INSERT INTO audit_events "
-                    "(event_id, request_id, event_type, timestamp, metadata) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (event.event_id, event.request_id, event.event_type,
-                     event.timestamp.isoformat(),
-                     json.dumps(event.metadata, ensure_ascii=False, allow_nan=False)),
+                    "INSERT INTO audit_events (event_id, request_id, event_type, timestamp, "
+                    "metadata, prev_hash, entry_hash) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (event.event_id, event.request_id, event.event_type, timestamp,
+                     metadata, prev_hash, entry_hash),
                 )
 
     def get_by_request_id(self, request_id: str) -> list[AuditEvent]:

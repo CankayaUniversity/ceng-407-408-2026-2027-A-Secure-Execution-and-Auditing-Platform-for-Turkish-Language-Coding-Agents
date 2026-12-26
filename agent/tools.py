@@ -25,7 +25,8 @@ _TOOL_DEFINITIONS = (
     ("secure_list_files", "List files in a workspace directory.", ListFilesArguments),
     ("secure_read_file", "Read a text file in the workspace.", ReadFileArguments),
     ("secure_edit_file", "Replace the contents of a workspace file.", EditFileArguments),
-    ("secure_run_tests", "Run a registered test profile.", RunTestsArguments),
+    ("secure_run_tests", "Run a registered test profile. Registered profile_id values: unit.",
+     RunTestsArguments),
 )
 SUPPORTED_TOOLS = frozenset(name for name, _, _ in _TOOL_DEFINITIONS)
 _ARGUMENT_MODELS = {name: model for name, _, model in _TOOL_DEFINITIONS}

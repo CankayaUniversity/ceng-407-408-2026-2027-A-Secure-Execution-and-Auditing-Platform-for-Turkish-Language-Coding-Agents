@@ -119,6 +119,22 @@ class TaskRegistry:
         scope = self._scopes[task.scope_id]
         return TaskScope.model_validate(scope)
 
+    def authorization_snapshot(self) -> dict:
+        """Deterministic immutable startup grants, not caller input.
+
+        Existing task bindings are append-only and cannot be reassigned. New
+        tasks may reference these same grants without changing the policy.
+        """
+        with self._lock:
+            scopes = []
+            for scope_id in sorted(self._scopes):
+                record = self._scopes[scope_id].model_dump(mode="json")
+                for key, value in record.items():
+                    if isinstance(value, list):
+                        record[key] = sorted(value)
+                scopes.append(record)
+            return {"workspaces": sorted(self._workspace_ids), "scopes": scopes}
+
 
 def create_readme_demo_registry() -> TaskRegistry:
     """Register the same fixed, read-only demo task in both services."""

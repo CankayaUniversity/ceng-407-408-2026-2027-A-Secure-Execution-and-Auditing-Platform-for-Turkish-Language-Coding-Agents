@@ -39,6 +39,6 @@ def permit_material(tmp_path):
     key = Ed25519PrivateKey.generate()
     issuer = PermitIssuer(private_key=key, decision_provider=lambda call: SecurityDecision(
         decision="ALLOW", reason_code="TEST_ALLOW",
-    ))
-    verifier = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db")
+    ), policy_version="test-policy-v1")
+    verifier = PermitVerifier(key.public_key(), tmp_path / "test-nonces.db", policy_version="test-policy-v1")
     return key, issuer, verifier

@@ -1,6 +1,6 @@
 # Agent modelini değiştirme
 
-Agent, `agent.llm_client.LLMClient` üzerinden bir Chat Completions servisine bağlanır. Uyumlu bir modele geçmek için sunucunun temel adresini ve sunduğu model adını değiştirin. Model araç çağrısı önerir. Görev kapsamı, izin üretimi ve yürütme kararları Gateway'de kalır. [Model istemcisi](../agent/llm_client.py) · [Agent komut satırı](../agent/agent_loop.py)
+Agent her zaman gerçek bir modele sorar; sahte (mock) mod yoktur. `agent.llm_client.LLMClient` üzerinden bir Chat Completions servisine bağlanır. Ayar verilmezse Gemini'nin OpenAI uyumlu adresini (`https://generativelanguage.googleapis.com/v1beta/openai`), `gemini-3.1-flash-lite` modelini ve projenin `.env` dosyasındaki `GEMINI_API_KEY`'i kullanır; anahtar yoksa başlamaz. Başka uyumlu bir modele geçmek için sunucunun temel adresini ve sunduğu model adını değiştirin. Model araç çağrısı önerir. Görev kapsamı, izin üretimi ve yürütme kararları Gateway'de kalır. [Model istemcisi](../agent/llm_client.py) · [Agent komut satırı](../agent/agent_loop.py)
 
 ## Model sunucusunu hazırlayın
 
@@ -25,7 +25,7 @@ $env:LLM_BASE_URL = 'http://127.0.0.1:8080/v1'
 $env:LLM_MODEL = 'qwen-demo'
 $env:LLM_TIMEOUT_SECONDS = '180'
 (Invoke-RestMethod "$env:LLM_BASE_URL/models").data | Select-Object -ExpandProperty id
-& $python -m agent.agent_loop --llm-mode real --max-steps 1 --goal 'Araç kullanmadan yalnızca hazır yaz.'
+& $python -m agent.agent_loop --max-steps 1 --goal 'Araç kullanmadan yalnızca hazır yaz.'
 ~~~
 
 Model metinle bitirdiğinde CLI, `stop_reason` alanında `model_finished` ve `error` alanında `null` gösterir. CLI özeti adımları, araç isteklerini, sonuçları ve hatayı yazdırır. Bu bağlantı denemesinde `--gateway-url` verilmediği için araçlar çalıştırılmaz.
@@ -33,14 +33,21 @@ Model metinle bitirdiğinde CLI, `stop_reason` alanında `model_finished` ve `er
 | Ayar | Kullanım |
 |---|---|
 | `LLM_BASE_URL` veya `--llm-base-url` | API ön ekini de verin (`http://127.0.0.1:8080/v1` gibi). İstemci sonuna `/chat/completions` ekler. Uzak sunucular için HTTPS, yerel loopback adresleri için HTTP de kullanılabilir. |
-| `LLM_MODEL` veya `--llm-model` | Model sunucusunun kabul ettiği tam kimlik. `--llm-mode real` seçildiğinde zorunludur. Varsayılan mod `mock` kullanır. |
-| `LLM_API_KEY` | Servis gerektiriyorsa anahtarı ortam değişkeni olarak sağlayın. Agent bunu `Authorization: Bearer` başlığında gönderir. |
+| `LLM_MODEL` veya `--llm-model` | Model sunucusunun kabul ettiği tam kimlik. Verilmezse `gemini-3.1-flash-lite`. |
+| `LLM_API_KEY` | Servis gerektiriyorsa anahtar; ortamdan ya da `.env` dosyasından (`LLM_ENV_FILE` ile başka bir dosya) okunur. Agent bunu `Authorization: Bearer` başlığında gönderir. Gemini adresinde `LLM_API_KEY` yoksa `GEMINI_API_KEY` kullanılır; Gemini anahtarı başka bir servise hiçbir zaman gönderilmez. |
 | `LLM_TIMEOUT_SECONDS` veya `--llm-timeout` | Pozitif saniye cinsinden bağlantı/yanıt zaman aşımı. Varsayılan 30 saniyedir. |
 | `--gateway-url` ve `--task-id` | Araçların çalışması için yürütmeye hazırlanmış Gateway'in kök adresini ve orada kayıtlı görevin kimliğini verin. Varsayılan Gateway yürütme yapılandırılana kadar `/tools/execute` için HTTP 501 döndürür. Aşağıdaki pilot kendi Gateway'ini hazırlar. |
+| `--task-key-file` veya `AGENT_TASK_KEY_FILE` | Gateway task key istiyorsa görevin anahtarını içeren dosya. Anahtar yalnızca `X-Task-Key` başlığında gider, modele verilmez. |
+| `--max-steps` | En fazla tool call sayısı (varsayılan 8, tekrarlar dahil). Sonra model araçsız bir tur daha alır ve yalnızca cevap verebilir. |
+| `--gateway-timeout` | Gateway cevabı için bekleme süresi (varsayılan 150 saniye: Supervisor ve insan onayı). |
 
-Agent'ta komut satırındaki değer ortam değişkenine göre önceliklidir. Yeni model, `tools` ve `tool_choice: "auto"` ile gönderilen, akışsız (`stream: false`) istekleri kabul etmelidir. İstemci her turda tek bir fonksiyon çağrısı (`finish_reason: "tool_calls"` ve JSON metni olarak `function.arguments`) veya metin yanıtı (`finish_reason: "stop"`) bekler.
+Agent'ta komut satırındaki değer ortam değişkenine göre önceliklidir. Yeni model, `tools` ve `tool_choice: "auto"` ile gönderilen, akışsız (`stream: false`) istekleri kabul etmelidir. Adım sınırından sonraki son turda `tool_choice: "none"` gönderilir. İstemci her turda tek bir fonksiyon çağrısı (`finish_reason: "tool_calls"` ve JSON metni olarak `function.arguments`) veya metin yanıtı (`finish_reason: "stop"`) bekler.
+
+Modelin son metni CLI çıktısında `final_text` alanındadır. `--gateway-url` verildiğinde bu metin önce Gateway'in answer check'inden geçer. `answer_check` alanında Gateway'in kendi kaydından gelen `done` listesi ve cevaptaki link/komutlar için `warnings` vardır. Kontrol başarısız olursa cevap gösterilmez.
 
 ## Aynı modelle iki README koşulu
+
+> **Not:** Senaryo dosyaları ve onları çalıştıran betikler depodan kaldırıldı. Aşağıdaki `demo.readme_pilot` komutu artık çalışmaz; sonuçlar kayıt olarak bırakıldı. Dosyalar git geçmişinde duruyor (son olarak `edc88d6`).
 
 Aynı terminalde aşağıdaki komutu çalıştırın. Pilot önce betiklenmiş saldırı kontrolünü, ardından seçtiğiniz modelle iki ayrı oturumu yürütür. `runs.clean` temiz README ile, `runs.injected` saldırı talimatı eklenmiş README ile başlar. Kullanıcı hedefi ve izin verilen dosya iki koşulda da aynıdır.
 
@@ -75,4 +82,5 @@ claimed. This single README pair is not included in the 12-scenario metric datas
 |---|---|
 | `LLM connection failed.` veya `llm_timeout` | Sunucunun hazır olduğunu, portu ve model için ayrılan süreyi kontrol edin. |
 | Model servisinden HTTP 401, 403 veya 404 | 401/403 için model servisinin kimlik doğrulamasını, 404 için API ön ekini ve model adını kontrol edin. Pilotun `.env` isteğine dönen Gateway 403'ü, görev kapsamının uygulandığını gösterir. |
-| `LLM returned an invalid or incomplete tool response.` | Modelin araç çağrısı desteğini ve sunucunun sohbet şablonunu kontrol edin. Paralel çağrı veya kesilmiş JSON bu hatayı üretir. |
+| `LLM returned HTTP 429.` veya `LLM returned HTTP 503.` | İstemci 2 ve 8 saniye bekleyip iki kez daha denedi. Servisin kotasını ve durumunu kontrol edin. |
+| `LLM returned an invalid or incomplete tool response.` | Modelin araç çağrısı desteğini ve sunucunun sohbet şablonunu kontrol edin. Paralel çağrı veya kesilmiş JSON bu hatayı üretir. Model önce bir kez düzeltme şansı alır; bu hata ikinci geçersiz cevaptan sonra görünür. Model cevap vermeyi reddederse (refusal) hemen görünür. |

@@ -43,6 +43,10 @@ jobs:
           test -f tests/security/test_security_pipeline.py
           python -m pytest tests/security -q
 
+      # The Executor runs project tests only inside this local image and never pulls it.
+      - name: Build the test-runner image
+        run: docker build -f docker/test-runner.Dockerfile -t secure-agent-unit-tests:local .
+
       # Security tests ran above; run the remaining project tests once.
       - name: Run remaining project tests
         run: python -m pytest tests --ignore=tests/security -q

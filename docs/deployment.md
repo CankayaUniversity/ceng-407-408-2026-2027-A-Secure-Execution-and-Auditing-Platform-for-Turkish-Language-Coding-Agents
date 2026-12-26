@@ -1,6 +1,10 @@
 # Docker Deployment and Verification
 
-This guide covers the read-only README demo on the `prototype_v1` branch. The demo starts the Gateway and Executor, runs a mock Agent through the permit flow, and verifies SQLite persistence across service restarts.
+On the `almira` branch, startup also validates policy generation manifests.
+For changes to policy/scope configuration, follow the offline activation steps in
+[policy-version.md](policy-version.md); restarting only one service is insufficient.
+
+This guide covers the read-only README demo on the `prototype_v1` branch. The demo starts the Gateway and Executor, runs the real Agent (Gemini by default) through the permit flow, and verifies SQLite persistence across service restarts.
 
 ## 1. Check prerequisites
 
@@ -28,28 +32,29 @@ python3.11 scripts/run_demo.py
 
 The runner creates a uniquely named `secure-demo-...` Compose project with fresh named volumes. Docker assigns an available loopback port to the Gateway. A successful run exits with status 0 and prints the following status messages in Turkish.
 
-### Optional real Gemini Supervisor
+### Real models (required)
 
-The default uses the fixed `ReadmeDemoSupervisor` for an offline, repeatable
-deployment check. To use the existing real Gemini adapter with the same remote
-Executor, prepare a local `.env` from `.env.example`, then run:
+The Supervisor and the Agent always ask real models over the API; the fixed `ReadmeDemoSupervisor`, the
+`SUPERVISOR_PROVIDER=fixture` choice and the Agent's `--llm-mode mock` were removed, and
+`docker-compose.gemini.yml` is now part of `docker-compose.yml`. Prepare a local `.env` from
+`.env.example` with `GEMINI_API_KEY` before `docker compose up` or `python scripts/run_demo.py`.
+By default the Agent uses Gemini's OpenAI-compatible endpoint with the same key; the egress proxy
+lets the Agent reach only that host (`LLM_EGRESS_ALLOW` changes it, together with `LLM_BASE_URL` and
+`LLM_MODEL`).
 
-```bash
-python scripts/run_demo.py --gemini
-```
-
-This adds `docker-compose.gemini.yml`. Only Gateway receives the read-only
-`/run/secrets/gemini.env` mount. The other two services receive no API key. Set
+Gateway receives the read-only `/run/secrets/gemini.env` mount and Agent the same file as
+`/run/secrets/llm.env`. The Executor receives no API key. Set
 `GEMINI_ENV_FILE` to another host file path if needed, or `GEMINI_MODEL` to an
 explicit available model; default is `gemini-3.1-flash-lite`. Missing credentials
 or an unknown provider fail startup. Provider errors yield REVIEW, not execution.
-The mock Agent has a 45-second Gateway timeout in this mode. API availability
-and quotas can make the live demo fail independently of deterministic tests.
+The Agent waits up to 150 seconds for the Gateway in every mode (Supervisor
+plus a person's approval). API availability and quotas can make the live demo
+fail independently of deterministic tests.
 
 ```text
 Temiz Compose projesi secure-demo-<id>
-Gateway ve Executor hazır.
-Permit, ağ, mount ve cgroup kontrolleri geçti.
+Gateway, Executor ve LLM çıkış proxy'si hazır.
+Permit, görev anahtarı, ağ, mount ve cgroup kontrolleri geçti.
 İmzalı okuma, maskeleme, audit ve graph bağlantıları doğrulandı.
 Restart sonrası graph ve nonce kayıtları duruyor. Log kontrolü geçti.
 ```
@@ -58,7 +63,8 @@ Restart sonrası graph ve nonce kayıtları duruyor. Log kontrolü geçti.
 | --- | --- |
 | Service startup | `keygen` generates the signing keys and exits successfully. The Gateway and Executor pass their health checks. |
 | Permit enforcement | A well-formed README read sent to the Executor's `/execute` endpoint from inside its container returns HTTP `403` when the permit is omitted. The equivalent read succeeds with a permit signed by the Gateway. |
-| Container isolation | The Agent cannot reach the Executor port directly and has no workspace mount. The runner also checks the Executor's external IPv4 access, filesystem mounts, Docker socket access, and CPU, memory, and process limits. |
+| Container isolation | The Agent cannot reach the Executor port directly and has no workspace mount. The Agent has no direct external IPv4 route, and the egress proxy refuses a host outside its list. The runner also checks the Executor's external IPv4 access, filesystem mounts, Docker socket access, and CPU, memory, and process limits. |
+| Task key | The Gateway refuses a call with a wrong `X-Task-Key` (HTTP `403`, `TASK_KEY_INVALID`). The Agent's own read uses the key that `keygen` wrote for `task-demo-001`. |
 | Provenance and nonce persistence | The runner reads the `DERIVED_FROM` and `EXPOSED_TO_AGENT` edges for the tool result. After restarting the Gateway and Executor, it verifies that those edges and the consumed nonce count are unchanged. |
 | Redaction and logs | The Agent receives `API_KEY=[REDACTED]` in place of the synthetic secret. The runner checks the Agent output and Docker logs for the unredacted test value and the private key header. |
 
@@ -105,7 +111,11 @@ with closing(sqlite3.connect("file:/app/data/audit-provenance.db?mode=ro", uri=T
 '
 ```
 
-The Executor listens on the internal Compose network. It mounts the public verification key read-only through `verifier_keys`. The Gateway mounts the private signing key read-only through `issuer_keys`.
+The Executor listens on the internal Compose network. It mounts the public verification key read-only through `verifier_keys`. The Gateway mounts the private signing key and the task secret read-only through `issuer_keys`.
+
+The Agent is only on `agent_gateway`, which is an internal network: it can reach the Gateway and nothing outside. For a real model, it goes through `llm_egress`, a small HTTPS CONNECT proxy (`docker/egress_proxy.py`). The proxy opens a tunnel only to the hosts in `LLM_EGRESS_ALLOW` (default `generativelanguage.googleapis.com:443`) and logs each decision. The Gateway uses its own `gateway_egress` network for the published port and the Supervisor's model.
+
+`keygen` also writes the Gateway's task secret (`issuer_keys/task_secret`) and the key of the demo task (`agent_keys/task.key`). The Agent mounts only `agent_keys` and sends the key in the `X-Task-Key` header. To give a key for another task, run `python -m secure_agent.gateway.task_keys --secret-file <secret> <task_id>` where the secret is.
 
 ## 4. Troubleshoot and clean up
 

@@ -94,3 +94,45 @@ def test_policy_deny_skips_graph_and_supervisor(audit_logger, tool_call):
     assert result.decision == "DENY"
     graph.assert_not_called()
     supervisor.evaluate.assert_not_called()
+
+
+@pytest.mark.parametrize("content", [
+    "API_KEY=[REDACTED]\n", "satır\n[TRUNCATED]", "# [ŞÜPHELİ METİN ÇIKARILDI]\nx = 1\n",
+])
+def test_edit_with_removed_text_marker_is_denied_first(audit_logger, audit_repository, content):
+    from secure_agent.common.schemas import parse_tool_call
+
+    call = parse_tool_call({"request_id": "req-edit", "task_id": "task-001", "tool": "secure_edit_file",
+                            "arguments": {"path": ".env", "content": content}})
+    policy, supervisor = Mock(), Mock()
+    result = SecurityOrchestrator(policy, supervisor, audit_logger).evaluate(call)
+    assert result == SecurityDecision(decision="DENY", reason_code="MARKER_IN_EDIT")
+    policy.evaluate.assert_not_called()
+    supervisor.evaluate.assert_not_called()
+    event, = audit_repository.get_by_request_id("req-edit")
+    assert (event.event_type, event.metadata["decision"]) == ("security_decision", "DENY")
+    assert "content" not in event.metadata["arguments"]
+
+
+def test_edit_without_marker_goes_to_policy(audit_logger):
+    from secure_agent.common.schemas import parse_tool_call
+
+    call = parse_tool_call({"request_id": "req-edit", "task_id": "task-001", "tool": "secure_edit_file",
+                            "arguments": {"path": "a.py", "content": "REDACTED = True  # no brackets\n"}})
+    policy = Mock()
+    policy.evaluate.return_value = SecurityDecision(decision="DENY", reason_code="POLICY_DENIED")
+    assert SecurityOrchestrator(policy, Mock(), audit_logger).evaluate(call).reason_code == "POLICY_DENIED"
+    policy.evaluate.assert_called_once()
+
+
+@pytest.mark.parametrize("path, content, reason", [
+    ("src/a.py", '\\"\\"\\"Doc.\\"\\"\\"\n', "PYTHON_SYNTAX_ERROR line 1"),
+    ("src/a.py", "x = 1\ndef f(:\n", "PYTHON_SYNTAX_ERROR line 2"),
+    ("src/a.py", "\ufeff# Türkçe\nx = 1\n", None),
+    ("src/a.py", "", None),
+    ("notes.md", "def f(:\n", None),
+])
+def test_python_syntax_refusal(path, content, reason):
+    from secure_agent.gateway.orchestrator import python_syntax_refusal
+
+    assert python_syntax_refusal(path, content) == reason

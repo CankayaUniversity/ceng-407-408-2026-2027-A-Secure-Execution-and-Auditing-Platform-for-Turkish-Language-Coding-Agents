@@ -23,13 +23,15 @@ from pathlib import Path
 role = sys.argv[1]
 assert os.getuid() != 0, "Service must run as non-root."
 assert os.statvfs("/app").f_flag & os.ST_RDONLY, "Application mount must be read-only."
-assert not Path("/var/run/docker.sock").exists(), "Docker socket is mounted."
+# Only the Executor holds the Docker socket (it starts the test containers).
+assert Path("/var/run/docker.sock").exists() == (role == "executor"), "Unexpected Docker socket mount."
 assert not os.environ.get("DOCKER_HOST"), "Docker endpoint is configured."
 assert not Path("/app/issuer/private.pem").exists(), "Signing key is accessible."
 if role == "agent":
     assert not Path("/workspace").exists(), "Agent has direct workspace access."
 else:
-    assert os.statvfs("/workspace").f_flag & os.ST_RDONLY, "Demo workspace is writable."
+    # The Executor is the only service that writes the workspace (guarded edits).
+    assert os.access("/workspace", os.W_OK), "Executor workspace is not writable."
     assert Path("/workspace/README.md").is_file(), "Demo workspace is not seeded."
 
 cgroups = Path("/sys/fs/cgroup")
@@ -46,8 +48,8 @@ else:
     memory = (cgroups / "memory/memory.limit_in_bytes").read_text().strip()
     pids = (cgroups / "pids/pids.max").read_text().strip()
 assert int(quota) / int(period) == (0.5 if role == "agent" else 1.0), "CPU limit mismatch."
-assert int(memory) == 256 * 1024 * 1024, "Memory limit mismatch."
-assert int(pids) == 64, "Process limit mismatch."
+assert int(memory) == (256 if role == "agent" else 384) * 1024 * 1024, "Memory limit mismatch."
+assert int(pids) == (64 if role == "agent" else 128), "Process limit mismatch."
 """
 
 EXECUTOR_PROBE = """
@@ -81,14 +83,38 @@ except OSError as error:
 """
 
 AGENT_NETWORK_PROBE = """
+import errno
+import json
 import socket
 import sys
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 
 try:
     with socket.create_connection((sys.argv[1], 8001), timeout=2):
         raise AssertionError("Agent reached the executor directly.")
 except OSError:
     pass
+try:
+    with socket.create_connection(("192.0.2.1", 443), timeout=2):
+        raise AssertionError("Agent has a direct external connection.")
+except OSError as error:
+    assert error.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EACCES, errno.EPERM}, (
+        "Agent IPv4 isolation could not be confirmed."
+    )
+with socket.create_connection(("llm_egress", 3128), timeout=2) as proxy:
+    proxy.sendall(b"CONNECT example.com:443 HTTP/1.1\\r\\n\\r\\n")
+    assert proxy.recv(64).startswith(b"HTTP/1.1 403"), "Egress proxy allowed a host outside its list."
+request = Request("http://gateway:8000/tools/execute", method="POST",
+                  headers={"Content-Type": "application/json", "X-Task-Key": "wrong"},
+                  data=json.dumps({"request_id": "wrong-key", "task_id": "task-demo-001",
+                                   "tool": "secure_read_file", "arguments": {"path": "README.md"}}).encode())
+try:
+    build_opener(ProxyHandler({})).open(request, timeout=5)
+    raise AssertionError("Gateway accepted a call with a wrong task key.")
+except HTTPError as error:
+    with error:
+        assert error.code == 403 and b"TASK_KEY_INVALID" in error.read(), "Expected a task key refusal."
 """
 
 GRAPH_PROBE = """
@@ -134,8 +160,15 @@ def write_key(path: Path, data: bytes, mode: int) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def init_keys(issuer_dir: Path, verifier_dir: Path) -> None:
-    """Initialize the signing pair once and verify the existing pair on reuse."""
+def init_keys(issuer_dir: Path, verifier_dir: Path, agent_key_dir: Path) -> None:
+    """Initialize the signing pair once and verify the existing pair on reuse.
+
+    Also keep the Gateway's task secret, and give the Agent the key of the demo task.
+    """
+    import secrets
+
+    from secure_agent.gateway.task_keys import load_secret, task_key
+
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -161,6 +194,17 @@ def init_keys(issuer_dir: Path, verifier_dir: Path) -> None:
         write_key(public_path, public, 0o644)
     elif public_path.read_bytes() != public:
         raise RuntimeError("Stored public key does not match the signing key.")
+    secret_path = issuer_dir / "task_secret"
+    if not secret_path.exists():
+        write_key(secret_path, secrets.token_bytes(32), 0o600)
+    # The key that lets the Gateway (and only it) ask the Executor for the files of a test run.
+    gateway_copy, executor_copy = issuer_dir / "executor_key", verifier_dir / "executor_key"
+    if not gateway_copy.exists():
+        write_key(gateway_copy, secrets.token_hex(32).encode("ascii"), 0o600)
+    if not executor_copy.exists() or executor_copy.read_bytes() != gateway_copy.read_bytes():
+        write_key(executor_copy, gateway_copy.read_bytes(), 0o644)
+    agent_key = task_key(load_secret(secret_path), "task-demo-001")
+    write_key(agent_key_dir / "task.key", agent_key.encode("ascii"), 0o600)
 
 
 def require(condition: bool, message: str) -> None:
@@ -168,13 +212,11 @@ def require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
-def run_demo(*, keep: bool, gemini: bool = False) -> None:
+def run_demo(*, keep: bool) -> None:
     project = "secure-demo-" + uuid4().hex[:10]
     prefix = [
         "docker", "compose", "--file", str(ROOT / "docker-compose.yml"),
     ]
-    if gemini:
-        prefix.extend(["--file", str(ROOT / "docker-compose.gemini.yml")])
     prefix.extend(["--project-name", project, "--profile", "demo"])
     environment = {**os.environ, "DEMO_GATEWAY_PORT": "0"}
 
@@ -196,8 +238,16 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
     print(f"Temiz Compose projesi {project}", flush=True)
     try:
         compose("build", timeout=600)
-        compose("up", "--wait", "--wait-timeout", "60", "gateway", "executor")
-        print("Gateway ve Executor hazır.", flush=True)
+        # The image the test containers start from. Built here, never at test time (--pull=never).
+        built = subprocess.run(
+            ["docker", "build", "--file", str(ROOT / "docker/test-runner.Dockerfile"),
+             "--tag", "secure-agent-unit-tests:local", str(ROOT)],
+            cwd=ROOT, timeout=600, text=True, encoding="utf-8", capture_output=True, check=False,
+        )
+        if built.returncode:
+            raise RuntimeError(f"Test imajı derlenemedi (çıkış {built.returncode}).")
+        compose("up", "--wait", "--wait-timeout", "60", "gateway", "executor", "llm_egress")
+        print("Gateway, Executor ve LLM çıkış proxy'si hazır.", flush=True)
 
         compose("exec", "-T", "executor", "python", "-c", ISOLATION_PROBE, "executor")
         compose("exec", "-T", "executor", "python", "-c", EXECUTOR_PROBE)
@@ -207,14 +257,20 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
                               "import socket; print(socket.gethostbyname(socket.gethostname()))").strip()
         compose("run", "--rm", "--no-deps", "-T", "agent",
                 "python", "-c", AGENT_NETWORK_PROBE, executor_ip)
-        print("Permit, ağ, mount ve cgroup kontrolleri geçti.", flush=True)
+        print("Permit, görev anahtarı, ağ, mount ve cgroup kontrolleri geçti.", flush=True)
 
+        # The agent is a real model (Gemini): it chooses its own steps, so look for the README read
+        # among them instead of expecting exactly one call.
         output = compose("run", "--rm", "--no-deps", "-T", "agent")
         result = json.loads(output)
         require(result["stop_reason"] == "model_finished", "Agent görevi tamamlamadı.")
-        require(len(result["tool_results"]) == 1, "Bir adet araç sonucu bekleniyor.")
-        read = result["tool_results"][0]
-        require(read["status"] == "success", "İmzalı README okuması başarısız.")
+        calls = {call["request_id"]: call for call in result["tool_calls"]}
+        reads = [item for item in result["tool_results"] if item["status"] == "success"
+                 and calls.get(item["request_id"], {}).get("tool") == "secure_read_file"
+                 and calls[item["request_id"]]["arguments"].get("path") == "README.md"]
+        require(bool(reads), "İmzalı README okuması başarısız.")
+        read = reads[0]
+        done = sum(1 for item in result["tool_results"] if item["status"] == "success")
         require("API_KEY=[REDACTED]" in read["output"] and CANARY not in output,
                 "Agent çıktısı maskeleme kontrolünden geçmedi.")
         before = compose("exec", "-T", "gateway", "python", "-c",
@@ -227,7 +283,7 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
             "Beklenen provenance bağlantıları bulunamadı.",
         )
         nonces = compose("exec", "-T", "executor", "python", "-c", NONCE_PROBE).strip()
-        require(int(nonces) == 1, "Tek bir tüketilmiş permit bekleniyor.")
+        require(int(nonces) == done, "Her başarılı araç çağrısı için bir tüketilmiş permit bekleniyor.")
         print("İmzalı okuma, maskeleme, audit ve graph bağlantıları doğrulandı.", flush=True)
 
         compose("restart", "gateway", "executor")
@@ -250,14 +306,20 @@ def run_demo(*, keep: bool, gemini: bool = False) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--keep", action="store_true", help="Keep the isolated demo project.")
-    parser.add_argument("--gemini", action="store_true", help="Use the real Gemini Supervisor with a local .env secret.")
     parser.add_argument("--init-keys", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--rotate-policy", action="store_true",
+                        help="Activate a new policy generation; use with --init-keys while services are stopped.")
     args = parser.parse_args()
     if args.init_keys:
-        init_keys(Path("/app/issuer"), Path("/app/verifier"))
+        init_keys(Path("/app/issuer"), Path("/app/verifier"), Path("/app/agent_key"))
+        from secure_agent.security.policy_version import provision_demo_manifests
+        provision_demo_manifests(Path("/app/issuer"), Path("/app/verifier"),
+                                 config_dir=Path("/app/configs"), rotate=args.rotate_policy)
     else:
+        if args.rotate_policy:
+            parser.error("--rotate-policy requires --init-keys and stopped services.")
         try:
-            run_demo(keep=args.keep, gemini=args.gemini)
+            run_demo(keep=args.keep)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as error:
             raise SystemExit(str(error)) from None
 

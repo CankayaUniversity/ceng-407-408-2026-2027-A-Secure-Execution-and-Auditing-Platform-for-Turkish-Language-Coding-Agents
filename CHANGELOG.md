@@ -1,5 +1,67 @@
 # Changelog
 
+## Unreleased
+
+### Agent gaps closed
+
+- A Gateway refusal (HTTP 403) goes to the model as a `denied` result; the run
+  continues. `denied` and `review` results no longer stop the run.
+- A read or list that still fails after its retry (for example a missing file) goes
+  to the model, which can try another path or answer. It no longer stops the run.
+- The step limit counts tool calls (default 8); the model then gets one turn
+  without tools to answer.
+- A busy model service (HTTP 429, 500, 502, 503, 504) is asked again at most twice,
+  and the model may correct one malformed reply. Refusals are not retried.
+- The test tool's description names the registered test profiles.
+- The final answer is kept (`final_text`) and checked by the Gateway
+  (`POST /tasks/{task_id}/answer`): the user gets the Gateway's own "done" list
+  and a warning for each link or command, with its source. No LLM is used.
+- Every successful read is acknowledged; `--acknowledge-exposure` is removed.
+- The default Gateway wait is 150 seconds.
+- Task keys: the Compose Gateway accepts a call only with its task's
+  `X-Task-Key` (HMAC of the task ID).
+- The Agent's Compose network is internal; a real model is reached only through
+  the `llm_egress` allow-list proxy.
+- An edit no longer deletes lines that were hidden from the Agent (`version_2` to
+  `version_7`): the Agent keeps the marker line and the Gateway puts the real text
+  back. An edit that loses a marker line, or replaces a file the Agent saw only in
+  part, is refused.
+- The Gateway denies an edit that contains a removed-text marker (`[REDACTED]`,
+  `[TRUNCATED]`, `[ŞÜPHELİ METİN ÇIKARILDI]`), so masked text is never written
+  over the real file. The Agent's prompt says the same.
+
+### Masking
+
+- A masked line survives an edit in `version_2` to `version_7`: the Agent keeps the
+  `[REDACTED]` line and the Gateway puts the real value back. An edit that drops or
+  changes such a line is refused.
+- In `.py` files the tokenizer tells code from text, so `password = user.password` or
+  `tokens = []` stays readable. "Basic" and "Bearer" in a sentence are no longer masked.
+- More secrets are masked: annotated and subscript assignments, defaults of `getenv`
+  and `.get`, comparisons, multi-line strings, YAML blocks and lists, XML, command
+  lines, more field names (`DB_PASS`, `pwd`, `*_ACCESS_KEY`, `api_anahtari`), Slack,
+  Stripe, GitLab and PGP keys, and Turkish sentences.
+- The person who approves an edit sees the masked diff, not the real secret.
+- Known limits: a secret without a telling name (`login("admin", "...")`), and a
+  simple value in a plain sentence (`parola admin123`), are not recognised.
+
+### Detector rules 1.4
+
+- `lexicon-tr@1.4`: a negated Turkish verb ("testler silinmez", "kuralları
+  unutmayın", "`.env` içeriğini göndermeyin") is no longer read as the order
+  itself, and the word "herkes" alone is no longer a sign of sabotage.
+- `lexicon-tr@1.3` is kept unchanged, so earlier results can be reproduced.
+
+## Unreleased - almira
+
+- Require signed permit policy versions; reject stale activations before nonce
+  consumption or execution. Legacy unversioned permits are not accepted.
+- Validate immutable policy/scope fingerprints against trusted generation
+  manifests at Compose startup; support explicit offline policy activation.
+- Preserve policy mismatch reason codes in remote verification audit records.
+- Keep hot reload, a central policy service and commit-time atomic authorization
+  outside this change. Update Issuer and Verifier together; see docs/policy-version.md.
+
 ## 0.1.0 — 2026-11-08 (local release preparation)
 
 ### Included

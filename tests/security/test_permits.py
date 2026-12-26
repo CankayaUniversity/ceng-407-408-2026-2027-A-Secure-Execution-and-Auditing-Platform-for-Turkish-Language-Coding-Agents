@@ -27,7 +27,7 @@ def signed_edit(tmp_path, monkeypatch, permit_material, edit_call):
     key, issuer, _ = permit_material
     permit = issuer.issue(edit_call)
     clock = Mock(return_value=permit.expires_at - timedelta(microseconds=1))
-    verifier = PermitVerifier(key.public_key(), tmp_path / "executor-nonces.db", clock=clock)
+    verifier = PermitVerifier(key.public_key(), tmp_path / "executor-nonces.db", clock=clock, policy_version="test-policy-v1")
 
     scope = TaskScope(
         scope_id="edit-scope", workspace_id="workspace",
@@ -51,9 +51,8 @@ def signed_edit(tmp_path, monkeypatch, permit_material, edit_call):
 def test_replayed_permit_dispatches_only_once(edit_call, signed_edit):
     executor, permit, edit_file, _ = signed_edit
     executor.execute(edit_call, permit=permit)
-    retry = edit_call.model_copy(update={"request_id": "edit-retry"})
     with pytest.raises(PermitVerificationError, match="already used"):
-        executor.execute(retry, permit=permit)
+        executor.execute(edit_call, permit=permit)
     edit_file.assert_called_once_with("notes.txt", "Approved text")
 
 

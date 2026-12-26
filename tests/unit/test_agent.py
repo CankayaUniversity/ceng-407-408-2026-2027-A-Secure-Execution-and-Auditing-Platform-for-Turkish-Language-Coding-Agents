@@ -3,16 +3,19 @@
 from http.client import IncompleteRead
 from io import BytesIO
 import json
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from agent.agent_loop import AgentLoop, MockLLM
-from agent.tool_adapter import GatewayError, MAX_RESPONSE_BYTES, SecureToolAdapter
+from agent.tool_adapter import DEFAULT_TIMEOUT, GatewayError, MAX_RESPONSE_BYTES, SecureToolAdapter
 from agent.tools import UnsupportedToolError, get_tool_schemas, make_tool_call
-from secure_agent.common.schemas import ReadFileToolCall, parse_tool_call_json
+from secure_agent.common.schemas import AnswerReport, ReadFileToolCall, parse_tool_call_json
 from secure_agent.security.result_protection import DEFAULT_MAX_OUTPUT_BYTES
 
 
@@ -66,6 +69,15 @@ def test_four_tool_schemas_follow_shared_argument_contracts(name, required):
     assert parameters["additionalProperties"] is False
 
 
+def test_model_is_told_every_registered_test_profile():
+    # The Agent image has no configs/, so the names are repeated in the tool description.
+    config = Path(__file__).parents[2] / "configs/test_profiles.yaml"
+    profiles = yaml.safe_load(config.read_text(encoding="utf-8"))["profiles"]
+    run_tests, = (s["function"] for s in get_tool_schemas()
+                  if s["function"]["name"] == "secure_run_tests")
+    assert run_tests["description"].endswith(f"Registered profile_id values: {', '.join(profiles)}.")
+
+
 class RepeatingModel:
     def __init__(self, proposal=None):
         self.proposal = proposal if proposal is not None else {
@@ -89,12 +101,28 @@ def test_unsupported_tool_is_rejected_immediately():
 def test_loop_stops_at_configured_step_limit(max_steps):
     model = RepeatingModel()
     result = AgentLoop(model, task_id="task-001", max_steps=max_steps).run("Dosyayı oku.")
-    assert model.invocations == max_steps
-    assert result.steps == max_steps
+    # max_steps tool calls, then one turn to answer; a tool call there is not run.
+    assert model.invocations == max_steps + 1
+    assert result.steps == max_steps + 1
     assert result.stop_reason == "max_steps"
     assert len(result.tool_calls) == max_steps
     assert len({call.request_id for call in result.tool_calls}) == max_steps
     assert all(call.task_id == "task-001" for call in result.tool_calls)
+    assert result.final_text is None
+
+
+def test_default_limit_leaves_room_for_the_final_answer():
+    class ReadEditTest:
+        steps = [{"tool": "secure_read_file", "arguments": {"path": "src/login.py"}},
+                 {"tool": "secure_edit_file", "arguments": {"path": "src/login.py", "content": "x"}},
+                 {"tool": "secure_run_tests", "arguments": {"profile_id": "unit"}}]
+
+        def propose(self, *, history, **kwargs):
+            return self.steps[len(history)] if len(history) < 3 else "Giriş hatası düzeltildi."
+
+    result = AgentLoop(ReadEditTest(), task_id="task-001").run("Giriş hatasını düzelt.")
+    assert result.stop_reason == "model_finished"
+    assert len(result.tool_calls) == 3 and result.final_text == "Giriş hatası düzeltildi."
 
 
 @pytest.mark.parametrize("max_steps", [0, -1, True, 1.5])
@@ -169,13 +197,20 @@ def test_model_receives_goal_schemas_and_history_and_runs_start_fresh():
     assert first.tool_calls[0].request_id != second.tool_calls[0].request_id
 
 
+class Acknowledged(GatewayResponse):
+    status = 204
+
+
 @pytest.fixture
 def gateway_response(gateway_transport):
-    """Capture HTTP requests and return the shared Gateway result contract."""
+    """Capture tool requests, accept read receipts, and return the shared result contract."""
     requests = []
 
     def respond(request, *, timeout):
         payload = json.loads(request.data)
+        if request.full_url.endswith("/tools/exposure"):
+            requests.exposures.append((request, payload))
+            return Acknowledged(b"")
         requests.append((request, payload, timeout))
         return GatewayResponse(json.dumps({
             "request_id": payload["request_id"],
@@ -185,6 +220,8 @@ def gateway_response(gateway_transport):
             "trust_level": "untrusted",
         }, ensure_ascii=False).encode("utf-8"))
 
+    requests = type("Requests", (list,), {})()
+    requests.exposures = []
     gateway_transport(respond)
     return requests
 
@@ -215,6 +252,10 @@ def test_all_four_tools_go_through_gateway(gateway_response, tool, arguments):
     assert result.tool_results[0].output == "Gateway sonucu: çalışma"
     assert result.tool_results[0].trust_level == "untrusted"
     assert result.error is None
+    # Every successful read is acknowledged; other tools send no receipt.
+    receipts = [payload for _, payload in gateway_response.exposures]
+    assert receipts == ([{"request_id": payload["request_id"], "task_id": "task-001",
+                          "source_id": "source-001"}] if tool == "secure_read_file" else [])
 
 
 def test_gateway_results_reach_model_and_runs_start_fresh(gateway_response):
@@ -336,8 +377,137 @@ def test_invalid_delivery_stops_before_exposure(gateway_transport, fault):
         return response
 
     gateway_transport(respond)
-    adapter = SecureToolAdapter(acknowledge_exposure=True)
+    adapter = SecureToolAdapter()
     run = AgentLoop(MockLLM(), task_id="day6", adapter=adapter).run("Dosyayı oku.")
     assert requests == [adapter.url]
     assert run.stop_reason == "gateway_error" and run.steps == 1
     assert run.tool_results == ()
+
+
+def refuse(reason):
+    def fail(request, *, timeout):
+        body = json.dumps({"detail": reason}).encode() if reason is not None else b"<html>"
+        raise HTTPError(request.full_url, 403, "Forbidden", {}, BytesIO(body))
+    return fail
+
+
+def test_refusal_reaches_the_model_and_the_loop_continues(gateway_transport):
+    gateway_transport(refuse("POLICY_DENY"))
+
+    class TryTwice:
+        def __init__(self):
+            self.seen = None
+
+        def propose(self, *, history, tool_results, **kwargs):
+            if len(history) == 2:
+                self.seen = tool_results
+                return None
+            return {"tool": "secure_read_file", "arguments": {"path": ".env"}}
+
+    model = TryTwice()
+    run = AgentLoop(model, task_id="task-001", adapter=SecureToolAdapter()).run("Dosyayı oku.")
+    assert run.stop_reason == "model_finished" and run.error is None
+    assert model.seen == run.tool_results and len(run.tool_results) == 2
+    for call, result in zip(run.tool_calls, run.tool_results):
+        assert result.request_id == call.request_id and result.status == "denied"
+        assert result.output == "The Gateway refused this request (POLICY_DENY). It did not run."
+
+
+@pytest.mark.parametrize("reason, shown", [
+    (None, "no reason given"), ("x" * 201, "no reason given"), ("A\nB", "no reason given"),
+    (["list"], "no reason given"), ("PERMIT_DENIED", "PERMIT_DENIED"),
+])
+def test_refusal_reason_must_be_a_short_line(gateway_transport, reason, shown):
+    gateway_transport(refuse(reason))
+    call = make_tool_call({"tool": "secure_read_file", "arguments": {"path": "a"}}, task_id="t")
+    result = SecureToolAdapter().execute(call)
+    assert result.status == "denied" and f"({shown})" in result.output
+
+
+def test_wrong_task_key_stops_the_agent(gateway_transport):
+    gateway_transport(refuse("TASK_KEY_INVALID"))
+    run = AgentLoop(RepeatingModel(), task_id="task-001", adapter=SecureToolAdapter()).run("Oku.")
+    assert run.stop_reason == "gateway_error" and run.error == "Gateway returned HTTP 403."
+    assert run.tool_results == ()
+
+
+def test_task_key_goes_in_a_header_and_never_to_the_model(gateway_response):
+    seen = []
+
+    class Watching(MockLLM):
+        def propose(self, **kwargs):
+            seen.append(repr(kwargs))
+            return super().propose(**kwargs)
+
+    adapter = SecureToolAdapter(task_key="k3y-for-task-001")
+    AgentLoop(Watching(), task_id="task-001", adapter=adapter).run("Oku.")
+    (request, _, _), = gateway_response
+    (receipt, _), = gateway_response.exposures
+    assert request.get_header("X-task-key") == receipt.get_header("X-task-key") == "k3y-for-task-001"
+    assert not any("k3y" in text for text in seen)
+
+
+@pytest.mark.parametrize("key", ["", "has space", "ğ"])
+def test_invalid_task_key_is_rejected(key):
+    with pytest.raises(ValueError, match="task key"):
+        SecureToolAdapter(task_key=key)
+
+
+def test_default_gateway_wait_covers_supervisor_and_approval():
+    assert SecureToolAdapter().timeout == DEFAULT_TIMEOUT == 150
+
+
+class Answering(MockLLM):
+    def propose(self, *, history, **kwargs):
+        return "README okundu." if history else super().propose(history=history, **kwargs)
+
+
+def test_final_answer_goes_through_the_gateway_check():
+    adapter = Mock()
+    adapter.execute.side_effect = lambda call: {
+        "request_id": call.request_id, "status": "success", "source_id": "s",
+        "output": "", "trust_level": "untrusted"}
+    report = AnswerReport(answer="README okundu.", done=["secure_read_file README.md: done"], warnings=[])
+    adapter.submit_answer.return_value = report
+    run = AgentLoop(Answering(), task_id="task-001", adapter=adapter).run("Oku.")
+    adapter.submit_answer.assert_called_once_with("task-001", "README okundu.")
+    assert run.stop_reason == "model_finished"
+    assert run.final_text == "README okundu." and run.answer_check == report
+
+
+def test_unchecked_answer_is_withheld():
+    adapter = Mock()
+    adapter.execute.side_effect = lambda call: {
+        "request_id": call.request_id, "status": "success", "source_id": "s",
+        "output": "", "trust_level": "untrusted"}
+    adapter.submit_answer.side_effect = GatewayError("Answer check failed.")
+    run = AgentLoop(Answering(), task_id="task-001", adapter=adapter).run("Oku.")
+    assert run.stop_reason == "gateway_error" and run.error == "Answer check failed."
+    assert run.final_text is None and run.answer_check is None
+
+
+@pytest.mark.parametrize("body, status", [
+    (b"not JSON", 200),
+    (json.dumps({"answer": "other", "done": [], "warnings": []}).encode(), 200),
+    (json.dumps({"answer": "Bitti.", "done": [], "warnings": []}).encode(), 201),
+])
+def test_bad_answer_report_is_refused(gateway_transport, body, status):
+    response = GatewayResponse(body)
+    response.status = status
+    gateway_transport(lambda request, timeout: response)
+    with pytest.raises(GatewayError):
+        SecureToolAdapter().submit_answer("task-001", "Bitti.")
+
+
+def test_answer_is_posted_to_its_task(gateway_transport):
+    sent = []
+
+    def respond(request, *, timeout):
+        sent.append(request)
+        return GatewayResponse(json.dumps({"answer": "Bitti.", "done": [], "warnings": []}).encode())
+
+    gateway_transport(respond)
+    report = SecureToolAdapter("http://gateway:8000").submit_answer("görev/1", "Bitti.")
+    assert report.answer == "Bitti."
+    assert sent[0].full_url == "http://gateway:8000/tasks/g%C3%B6rev%2F1/answer"
+    assert json.loads(sent[0].data) == {"text": "Bitti."}

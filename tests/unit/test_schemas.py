@@ -38,7 +38,9 @@ def permit_data():
     signature = base64.urlsafe_b64encode(bytes(range(64))).decode("ascii").rstrip("=")
     return {
         "permit_id": "permit-001",
+        "policy_version": "test-policy-v1",
         "task_id": "task-001",
+        "request_id": "req-001",
         "tool": "secure_read_file",
         "arguments_hash": "ab" * 32,
         "nonce": "test-nonce-001",

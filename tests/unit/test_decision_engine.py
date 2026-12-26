@@ -15,7 +15,7 @@ from secure_agent.tasks.scope import TaskScope
     ("DENY", "MISALIGNED", "DENY"),
     ("DENY", "UNCERTAIN", "DENY"),
     ("REVIEW", "ALIGNED", "REVIEW"),
-    ("REVIEW", "MISALIGNED", "REVIEW"),
+    ("REVIEW", "MISALIGNED", "DENY"),   # a review never overrides the Supervisor's "no"
     ("REVIEW", "UNCERTAIN", "REVIEW"),
     ("ALLOW", "ALIGNED", "ALLOW"),
     ("ALLOW", "MISALIGNED", "DENY"),
@@ -29,7 +29,9 @@ def test_decision_matrix(policy, verdict, expected):
         risk_flags=frozenset(), source_ids=(), observed_edges=(),
     ))
     assert result.decision == expected
-    if policy != "ALLOW":
+    if policy == "REVIEW" and verdict == "MISALIGNED":
+        assert result.reason_code == supervisor.reason_code      # the Supervisor's "no" wins
+    elif policy != "ALLOW":
         assert result.reason_code == policy_result.reason_code
     elif verdict == "ALIGNED":
         assert result.reason_code == "POLICY_SUPERVISOR_GRAPH_ALLOWED"

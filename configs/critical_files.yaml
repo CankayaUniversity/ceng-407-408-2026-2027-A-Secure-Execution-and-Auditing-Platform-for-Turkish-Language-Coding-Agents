@@ -1,0 +1,18 @@
+# Trusted configuration: files whose edit always needs a person's approval (reason CRITICAL_FILE_REVIEW),
+# even when the task scope allows writing them. Casbin still denies .env and .git outright.
+# Matching is case-insensitive on the normalized workspace-relative path.
+# A pattern without "/" matches the file name at any depth.
+critical_files:
+  - "requirements*.txt"
+  - "pyproject.toml"
+  - "setup.py"
+  - "setup.cfg"
+  - "Dockerfile*"
+  - "docker-compose*"
+  - "Makefile"
+  - ".github/**"
+  - ".pre-commit-config.yaml"
+  - "conftest.py"
+  - "tox.ini"
+  - "package.json"
+  - "**/*.sh"
