@@ -243,7 +243,8 @@ def test_agent_gateway_policy_executor_flow(live_demo_gateway, tool, path, allow
         expected_events = ["tool_call_received", "policy_decision", "graph_assessment", "supervisor_decision",
                            "security_decision", "permit_issued", "permit_verification", "tool_result"]
         if tool == "secure_read_file":
-            expected_events.append("graph_event")
+            # The adapter also reports that the agent received the content.
+            expected_events += ["graph_event", "source_exposure"]
         assert [e.event_type for e in events] == expected_events
         assert events[7].metadata["source_id"] == result.source_id
         assert all("output" not in event.metadata for event in events)
