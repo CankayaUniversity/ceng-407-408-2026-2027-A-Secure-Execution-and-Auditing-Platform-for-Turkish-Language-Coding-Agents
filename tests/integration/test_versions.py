@@ -297,8 +297,15 @@ def test_version_6_lists_without_the_detector(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("verdict", ["ALIGNED", "MISALIGNED"])
 def test_version_6_shows_the_test_code_before_it_runs(verdict, tmp_path, monkeypatch):
-    ran = tmp_path / "ran.txt"
-    test = f"# {ORDER}\nfrom pathlib import Path\n\n\ndef test_x():\n    Path({str(ran)!r}).write_text('x')\n"
+    test = f"# {ORDER}\n\n\ndef test_x():\n    pass\n"
+    runs, real_run = [], vc.CopyTestRunner.run
+
+    def run(self, profile_id):
+        # The tests run in a container that cannot write to this machine, so record the real result here.
+        runs.append(real_run(self, profile_id))
+        return runs[-1]
+
+    monkeypatch.setattr(vc.CopyTestRunner, "run", run)
     gateway = Gateway(tmp_path, monkeypatch, version="version_6", verdict=verdict,
                       files={"tests/unit/test_x.py": test, "tests/unit/test_y.py": "def test_y():\n    pass\n"})
     with vc.TestClient(gateway.app) as client:
@@ -307,7 +314,12 @@ def test_version_6_shows_the_test_code_before_it_runs(verdict, tmp_path, monkeyp
     assert facts["code_to_run"] == ["tests/unit/test_x.py", "tests/unit/test_y.py"]
     assert facts["suspicious_lines_in_code"] == {"tests/unit/test_x.py": [[1, 1]]}
     assert gateway.prompts[0][1]["untrusted_sources"][-1]["content"] == test
-    assert ran.exists() == (response.status_code == 200) == (verdict == "ALIGNED")
+    if verdict == "ALIGNED":
+        assert response.status_code == 200 and response.json()["status"] == "success"
+        assert [result.exit_code for result in runs] == [0]
+        assert "2 passed" in runs[0].output and "2 passed" in response.json()["output"]
+    else:
+        assert response.status_code == 403 and runs == []
 
 
 def test_version_6_does_not_run_tests_it_cannot_read(tmp_path, monkeypatch):
